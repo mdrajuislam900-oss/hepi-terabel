@@ -96,7 +96,11 @@ class FirebaseRtdbClient(
             if (withdrawalsResult is FetchResult.PermissionDenied) return@withContext withdrawalsResult
             if (withdrawalsResult is FetchResult.Failure) return@withContext withdrawalsResult
 
-            val (users, kycs) = parseUsersAndKycs((usersResult as FetchResult.Success).data)
+            val captainsResult = getJson("captains")
+            val captainsObj = (captainsResult as? FetchResult.Success)?.data
+
+            val (parsedUsers, kycs) = parseUsersAndKycs((usersResult as FetchResult.Success).data)
+            val users = mergeCaptainsNode(parsedUsers, kycs, captainsObj)
             val rides = parseRides((ridesResult as FetchResult.Success).data)
             val rates = parseFareRates((faresResult as FetchResult.Success).data)
             val settings = parseSettings((settingsResult as FetchResult.Success).data)
@@ -141,6 +145,83 @@ class FirebaseRtdbClient(
             JSONObject().apply {
                 put("earnings", earnings)
                 put("updatedAt", updatedAt)
+            }
+        )
+
+    suspend fun putCaptainProfile(user: UserEntity, kycStatus: String): FetchResult<Unit> =
+        patchJson(
+            "captains/${user.phone}",
+            JSONObject().apply {
+                put("name", user.name)
+                put("phone", user.phone)
+                put("vehicleType", user.vehicleType.lowercase(Locale.US))
+                put("vehicleNumber", user.vehicleNumber)
+                put("profilePhotoBase64", user.profilePhotoBase64)
+                put("isOnline", user.isOnline)
+                put("isApproved", !user.isBlocked)
+                put("kycStatus", kycStatus.lowercase(Locale.US))
+                put("updatedAt", user.updatedAt)
+            }
+        )
+
+    suspend fun patchCaptainOnlineStatus(phone: String, isOnline: Boolean, updatedAt: Long): FetchResult<Unit> =
+        patchJson(
+            "captains/$phone",
+            JSONObject().apply {
+                put("isOnline", isOnline)
+                put("updatedAt", updatedAt)
+            }
+        )
+
+    suspend fun patchCaptainLocation(
+        phone: String,
+        lat: Double,
+        lng: Double,
+        timestamp: Long,
+        isOnline: Boolean
+    ): FetchResult<Unit> {
+        val locObj = JSONObject().apply {
+            put("lat", lat)
+            put("lng", lng)
+            put("lastUpdated", timestamp)
+        }
+        return patchJson(
+            "captains/$phone",
+            JSONObject().apply {
+                put("location", locObj)
+                put("isOnline", isOnline)
+                put("updatedAt", timestamp)
+            }
+        )
+    }
+
+    suspend fun patchRideCaptainLocation(
+        rideId: String,
+        lat: Double,
+        lng: Double,
+        timestamp: Long
+    ): FetchResult<Unit> =
+        putJson(
+            "rides/$rideId/captainLocation",
+            JSONObject().apply {
+                put("lat", lat)
+                put("lng", lng)
+                put("lastUpdated", timestamp)
+            }
+        )
+
+    suspend fun patchRideRiderLocation(
+        rideId: String,
+        lat: Double,
+        lng: Double,
+        timestamp: Long
+    ): FetchResult<Unit> =
+        putJson(
+            "rides/$rideId/riderLocation",
+            JSONObject().apply {
+                put("lat", lat)
+                put("lng", lng)
+                put("lastUpdated", timestamp)
             }
         )
 
@@ -256,6 +337,11 @@ class FirebaseRtdbClient(
                 else -> false
             }
 
+            val locObj = item.optJSONObject("location")
+            val liveLat = locObj?.let { if (it.has("lat") && !it.isNull("lat")) it.optDouble("lat") else null }
+            val liveLng = locObj?.let { if (it.has("lng") && !it.isNull("lng")) it.optDouble("lng") else null }
+            val locUpdated = locObj?.optLong("lastUpdated", 0L) ?: 0L
+
             users.add(
                 UserEntity(
                     phone = phone,
@@ -263,6 +349,12 @@ class FirebaseRtdbClient(
                     role = normalizedRole,
                     defaultPayment = item.optString("defaultPayment", "UPI").uppercase(Locale.US),
                     vehicleNumber = item.optString("vehicleNumber", ""),
+                    vehicleType = item.optString("vehicleType", "").uppercase(Locale.US),
+                    profilePhotoBase64 = item.optString("profilePhotoBase64", ""),
+                    isOnline = item.optBoolean("isOnline", false),
+                    liveLat = liveLat,
+                    liveLng = liveLng,
+                    locationUpdatedAt = locUpdated,
                     isBlocked = isBlocked,
                     earnings = item.optInt("earnings", 0),
                     updatedAt = item.optLong("updatedAt", 0L)
@@ -274,6 +366,58 @@ class FirebaseRtdbClient(
             }
         }
         return users to kycs
+    }
+
+    private fun mergeCaptainsNode(
+        users: List<UserEntity>,
+        kycs: List<CaptainKycEntity>,
+        captainsObj: JSONObject?
+    ): List<UserEntity> {
+        val kycByPhone = kycs.associateBy { it.phone }
+        val userMap = users.associateBy { it.phone }.toMutableMap()
+
+        if (captainsObj != null) {
+            val keys = captainsObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val cap = captainsObj.optJSONObject(key) ?: continue
+                val phone = cap.optString("phone", key).ifBlank { key }
+                val existing = userMap[phone]
+                val capVeh = cap.optString("vehicleType", "").uppercase(Locale.US)
+                val capVehNum = cap.optString("vehicleNumber", "")
+                val capPhoto = cap.optString("profilePhotoBase64", "")
+                val capOnline = if (cap.has("isOnline")) cap.optBoolean("isOnline", false) else (existing?.isOnline ?: false)
+                val locObj = cap.optJSONObject("location")
+                val capLat = locObj?.let { if (it.has("lat") && !it.isNull("lat")) it.optDouble("lat") else null }
+                val capLng = locObj?.let { if (it.has("lng") && !it.isNull("lng")) it.optDouble("lng") else null }
+                val capLocTs = locObj?.optLong("lastUpdated", 0L) ?: 0L
+                val capUpdatedAt = cap.optLong("updatedAt", 0L)
+
+                if (existing != null) {
+                    val useCapLoc = capLat != null && capLng != null && capLocTs >= existing.locationUpdatedAt
+                    userMap[phone] = existing.copy(
+                        vehicleType = capVeh.ifBlank { existing.vehicleType },
+                        vehicleNumber = capVehNum.ifBlank { existing.vehicleNumber },
+                        profilePhotoBase64 = capPhoto.ifBlank { existing.profilePhotoBase64 },
+                        isOnline = capOnline,
+                        liveLat = if (useCapLoc) capLat else existing.liveLat,
+                        liveLng = if (useCapLoc) capLng else existing.liveLng,
+                        locationUpdatedAt = if (useCapLoc) capLocTs else existing.locationUpdatedAt,
+                        updatedAt = maxOf(existing.updatedAt, capUpdatedAt)
+                    )
+                }
+            }
+        }
+
+        // Fill missing vehicleType from KYC if captain node didn't have it yet
+        return userMap.values.map { u ->
+            if (u.userRole() == UserRole.CAPTAIN && u.vehicleType.isBlank()) {
+                val kyc = kycByPhone[u.phone]
+                if (kyc != null && kyc.vehicleType.isNotBlank()) {
+                    u.copy(vehicleType = kyc.vehicleType.uppercase(Locale.US))
+                } else u
+            } else u
+        }
     }
 
     private fun parseKyc(phone: String, obj: JSONObject): CaptainKycEntity {
@@ -331,6 +475,9 @@ class FirebaseRtdbClient(
                 else -> item.optInt("fareAmount", 0)
             }
 
+            val capLoc = item.optJSONObject("captainLocation")
+            val riderLoc = item.optJSONObject("riderLocation")
+
             list.add(
                 RideEntity(
                     id = id,
@@ -369,6 +516,12 @@ class FirebaseRtdbClient(
                     upiUtrNumber = item.optString("upiUtrNumber", ""),
                     paymentStatus = item.optString("paymentStatus", RideEntity.PAYMENT_STATUS_PENDING)
                         .ifBlank { RideEntity.PAYMENT_STATUS_PENDING },
+                    captainLiveLat = capLoc?.let { if (it.has("lat") && !it.isNull("lat")) it.optDouble("lat") else null },
+                    captainLiveLng = capLoc?.let { if (it.has("lng") && !it.isNull("lng")) it.optDouble("lng") else null },
+                    captainLocUpdatedAt = capLoc?.optLong("lastUpdated", 0L) ?: 0L,
+                    riderLiveLat = riderLoc?.let { if (it.has("lat") && !it.isNull("lat")) it.optDouble("lat") else null },
+                    riderLiveLng = riderLoc?.let { if (it.has("lng") && !it.isNull("lng")) it.optDouble("lng") else null },
+                    riderLocUpdatedAt = riderLoc?.optLong("lastUpdated", 0L) ?: 0L,
                     createdAt = item.optLong("createdAt", System.currentTimeMillis()),
                     updatedAt = item.optLong("updatedAt", System.currentTimeMillis()),
                     completedAt = if (item.has("completedAt") && !item.isNull("completedAt")) {
@@ -489,6 +642,9 @@ class FirebaseRtdbClient(
         put("phone", phone)
         put("role", role.lowercase(Locale.US))
         put("vehicleNumber", vehicleNumber)
+        if (vehicleType.isNotBlank()) put("vehicleType", vehicleType.lowercase(Locale.US))
+        if (profilePhotoBase64.isNotBlank()) put("profilePhotoBase64", profilePhotoBase64)
+        put("isOnline", isOnline)
         put("isApproved", !isBlocked)
         put("earnings", earnings)
         put("defaultPayment", defaultPayment)
@@ -551,6 +707,26 @@ class FirebaseRtdbClient(
         put("netEarning", netEarning)
         put("upiUtrNumber", upiUtrNumber)
         put("paymentStatus", paymentStatus.ifBlank { RideEntity.PAYMENT_STATUS_PENDING })
+        if (captainLiveLat != null && captainLiveLng != null) {
+            put(
+                "captainLocation",
+                JSONObject().apply {
+                    put("lat", captainLiveLat)
+                    put("lng", captainLiveLng)
+                    put("lastUpdated", captainLocUpdatedAt)
+                }
+            )
+        }
+        if (riderLiveLat != null && riderLiveLng != null) {
+            put(
+                "riderLocation",
+                JSONObject().apply {
+                    put("lat", riderLiveLat)
+                    put("lng", riderLiveLng)
+                    put("lastUpdated", riderLocUpdatedAt)
+                }
+            )
+        }
         put("createdAt", createdAt)
         put("updatedAt", updatedAt)
         put("completedAt", completedAt ?: JSONObject.NULL)

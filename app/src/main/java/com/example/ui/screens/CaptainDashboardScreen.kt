@@ -93,23 +93,37 @@ import com.example.ui.theme.StatusRedSoft
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfacePage
 import com.example.ui.theme.SurfaceVariantLight
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import com.example.data.model.Landmark
+import com.example.data.model.VehicleType
+import com.example.data.model.haversineDistanceKm
+import com.example.ui.IncomingRideRequest
+import com.example.ui.components.InteractiveMockMap
+import com.example.util.hasLocationPermission
+import com.example.util.observeLiveLocationUpdates
 import com.example.util.openGoogleMapsNavigation
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun CaptainDashboardScreen(
     isOnline: Boolean,
     isBlocked: Boolean,
+    vehicleType: VehicleType = VehicleType.BIKE,
     stats: CaptainDashboardStats,
     wallet: CaptainWalletBreakdown,
     commissionPercent: Double,
     recentWithdrawals: List<WithdrawalEntity>,
     activeRide: RideEntity?,
-    incomingRequests: List<RideEntity>,
+    incomingRequests: List<IncomingRideRequest>,
     otpInput: String,
     otpError: String?,
     onToggleOnline: (Boolean) -> Unit,
-    onSwitchToRider: () -> Unit,
+    onUpdateCaptainLiveLocation: (Double, Double) -> Unit = { _, _ -> },
+    onUpdateRideLiveLocation: (String, Double, Double) -> Unit = { _, _, _ -> },
     onRequestWithdrawal: (
         amount: Double,
         payoutMethod: String,
@@ -129,6 +143,7 @@ fun CaptainDashboardScreen(
     onCallRider: (String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var cancelTargetId by remember { mutableStateOf<String?>(null) }
 
     val statusDotColor by animateColorAsState(
@@ -139,6 +154,37 @@ fun CaptainDashboardScreen(
 
     val captainActiveRide = activeRide?.takeIf {
         it.rideStatus() == RideStatus.ACCEPTED || it.rideStatus() == RideStatus.IN_PROGRESS
+    }
+
+    val gpsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { }
+
+    LaunchedEffect(isOnline, isBlocked) {
+        if (isOnline && !isBlocked && !hasLocationPermission(context)) {
+            gpsPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
+
+    // Continuous live GPS tracking while Captain is Online or on an active ride
+    val trackedRideId = captainActiveRide?.id
+    LaunchedEffect(isOnline, isBlocked, trackedRideId) {
+        if ((isOnline && !isBlocked) || trackedRideId != null) {
+            if (hasLocationPermission(context)) {
+                observeLiveLocationUpdates(context, minTimeMs = 4000L, minDistanceM = 8f).collect { loc ->
+                    if (trackedRideId != null) {
+                        onUpdateRideLiveLocation(trackedRideId, loc.latitude, loc.longitude)
+                    } else {
+                        onUpdateCaptainLiveLocation(loc.latitude, loc.longitude)
+                    }
+                }
+            }
+        }
     }
 
     Box(
@@ -173,26 +219,26 @@ fun CaptainDashboardScreen(
                         BrandLogoMark(darkText = false, compact = true)
 
                         Surface(
-                            onClick = onSwitchToRider,
                             shape = RoundedCornerShape(50),
                             color = BrandBlackElevated,
-                            modifier = Modifier.testTag("captain_switch_rider_chip")
+                            modifier = Modifier.testTag("captain_vehicle_type_badge")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.TwoWheeler,
-                                    contentDescription = "Switch to Rider mode",
+                                    imageVector = vehicleType.icon(),
+                                    contentDescription = vehicleType.displayName,
                                     tint = BrandYellow,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "Rider",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White
+                                    text = vehicleType.displayName.substringBefore(" ").uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = BrandYellow
                                 )
                             }
                         }
@@ -425,17 +471,18 @@ fun CaptainDashboardScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Incoming Ride Requests (${incomingRequests.size})",
+                            text = "Nearby ${vehicleType.displayName.substringBefore(" ")} Requests (${incomingRequests.size})",
                             style = MaterialTheme.typography.titleMedium,
                             color = BrandBlack
                         )
                     }
 
-                    incomingRequests.forEach { request ->
+                    incomingRequests.forEach { matched ->
                         IncomingRequestCard(
-                            ride = request,
-                            onAccept = { onAcceptRide(request.id) },
-                            onReject = { onRejectRide(request.id) }
+                            ride = matched.ride,
+                            pickupDistanceKm = matched.pickupDistanceKm,
+                            onAccept = { onAcceptRide(matched.ride.id) },
+                            onReject = { onRejectRide(matched.ride.id) }
                         )
                     }
                 }
@@ -596,6 +643,7 @@ private fun SummaryStatCard(
 @Composable
 private fun IncomingRequestCard(
     ride: RideEntity,
+    pickupDistanceKm: Double?,
     onAccept: () -> Unit,
     onReject: () -> Unit
 ) {
@@ -616,17 +664,36 @@ private fun IncomingRequestCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = BrandYellow
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (ride.isSimulated) "NEARBY REQUEST" else "LIVE RIDER REQUEST",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = BrandBlack,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = BrandYellow
+                    ) {
+                        Text(
+                            text = if (ride.isSimulated) "NEARBY REQUEST" else "LIVE REQUEST",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = BrandBlack,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                    if (pickupDistanceKm != null) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = BrandBlack
+                        ) {
+                            Text(
+                                text = String.format(Locale.US, "%.1f km away", pickupDistanceKm),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = BrandYellow,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
                 }
                 Text(
                     text = "₹${ride.fareAmount}",
@@ -815,6 +882,53 @@ private fun CaptainActiveRideCard(
                 pickup = ride.pickupName,
                 dropoff = ride.dropoffName
             )
+
+            // Compact Live GPS Tracking Map Card
+            val hasLiveTracking = (ride.captainLiveLat != null && ride.captainLiveLng != null) ||
+                (ride.riderLiveLat != null && ride.riderLiveLng != null)
+            val pickupLm = Landmark("cap_p", ride.pickupName, "", ride.pickupX, ride.pickupY, ride.pickupLat, ride.pickupLng)
+            val dropLm = Landmark("cap_d", ride.dropoffName, "", ride.dropoffX, ride.dropoffY, ride.dropoffLat, ride.dropoffLng)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(175.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .border(1.dp, OutlineLight, RoundedCornerShape(18.dp))
+            ) {
+                InteractiveMockMap(
+                    pickup = pickupLm,
+                    dropoff = dropLm,
+                    rideStatus = ride.rideStatus(),
+                    onLandmarkTap = {},
+                    captainLiveLat = ride.captainLiveLat,
+                    captainLiveLng = ride.captainLiveLng,
+                    riderLiveLat = ride.riderLiveLat,
+                    riderLiveLng = ride.riderLiveLng,
+                    vehicleType = ride.vehicle(),
+                    isLiveGpsActive = hasLiveTracking,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (ride.captainLiveLat != null && ride.captainLiveLng != null) {
+                    val targetLat = if (isInProgress) ride.dropoffLat else ride.pickupLat
+                    val targetLng = if (isInProgress) ride.dropoffLng else ride.pickupLng
+                    val distKm = haversineDistanceKm(ride.captainLiveLat, ride.captainLiveLng, targetLat, targetLng)
+                    val etaMin = (distKm * 2.6).roundToInt().coerceAtLeast(1)
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = BrandBlack.copy(alpha = 0.88f),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 10.dp, bottom = 10.dp)
+                    ) {
+                        Text(
+                            text = String.format(Locale.US, "%.1f km · ~%d min", distKm, etaMin),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandYellow,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
 
             // Prominent Google Maps Navigation Button (pickup when accepted, drop-off when ongoing)
             val navContext = LocalContext.current

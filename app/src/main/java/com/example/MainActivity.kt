@@ -389,6 +389,10 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                             onActiveFieldChange = viewModel::setActiveLocationField,
                             onPickLandmark = viewModel::pickLandmark,
                             onUseGpsLocation = viewModel::useCurrentGpsLocation,
+                            onSetFetchingGps = viewModel::setFetchingGps,
+                            onUpdateRiderLiveLocation = { rideId, lat, lng ->
+                                viewModel.updateActiveRideLiveLocation(rideId, isCaptain = false, lat = lat, lng = lng)
+                            },
                             onLocationMessage = viewModel::notifyMessage,
                             onSwapLocations = viewModel::swapLocations,
                             onSelectVehicle = viewModel::selectVehicle,
@@ -396,7 +400,6 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                             onBookRide = viewModel::bookRide,
                             onSubmitUtr = viewModel::submitRideUpiUtr,
                             onMatchDemoCaptain = viewModel::matchDemoCaptainNow,
-                            onSwitchToCaptain = viewModel::switchToCaptainAndGoOnline,
                             onCancelRide = viewModel::cancelRide,
                             onCompleteRide = { id, fare -> viewModel.completeRide(id, fare, isCaptain = false) },
                             onCallCaptain = viewModel::notifyPhoneAction
@@ -411,22 +414,26 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                                 onSaveDraft = viewModel::saveCaptainKycDraft,
                                 onSubmitKyc = viewModel::submitCaptainKyc,
                                 onSyncNow = viewModel::syncNow,
-                                onSwitchToRider = { viewModel.switchRole(UserRole.RIDER) }
+                                onLogout = viewModel::logout
                             )
                         } else {
                             CaptainDashboardScreen(
                                 isOnline = uiState.captainSession.isOnline,
                                 isBlocked = currentUser.isBlocked,
+                                vehicleType = uiState.captainVehicleType,
                                 stats = uiState.captainStats,
                                 wallet = uiState.currentCaptainWallet,
                                 commissionPercent = uiState.commissionPercent,
                                 recentWithdrawals = uiState.allWithdrawals.filter { it.captainPhone == currentUser.phone },
                                 activeRide = uiState.activeRide,
-                                incomingRequests = uiState.searchingRides,
+                                incomingRequests = uiState.matchedIncomingRequests,
                                 otpInput = uiState.captainOtpInput,
                                 otpError = uiState.captainOtpError,
                                 onToggleOnline = viewModel::toggleCaptainOnline,
-                                onSwitchToRider = { viewModel.switchRole(UserRole.RIDER) },
+                                onUpdateCaptainLiveLocation = viewModel::updateCaptainLiveLocation,
+                                onUpdateRideLiveLocation = { rideId, lat, lng ->
+                                    viewModel.updateActiveRideLiveLocation(rideId, isCaptain = true, lat = lat, lng = lng)
+                                },
                                 onRequestWithdrawal = viewModel::requestCaptainWithdrawal,
                                 onAcceptRide = viewModel::acceptRide,
                                 onRejectRide = viewModel::rejectRide,
@@ -444,26 +451,25 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
 
                 MainTab.RIDES -> {
                     RidesHistoryScreen(
-                        rides = uiState.allRides,
+                        rides = uiState.scopedRides,
                         filter = uiState.rideFilter,
                         selectedReceiptRide = uiState.selectedReceiptRide,
                         commissionPercent = uiState.commissionPercent,
+                        isCaptain = role == UserRole.CAPTAIN,
                         onFilterSelect = viewModel::selectRideFilter,
                         onRideClick = viewModel::openReceipt,
                         onDismissReceipt = { viewModel.openReceipt(null) },
-                        onBookRideClick = {
-                            viewModel.switchRole(UserRole.RIDER)
-                            viewModel.selectTab(MainTab.HOME)
-                        }
+                        onPrimaryEmptyAction = { viewModel.selectTab(MainTab.HOME) }
                     )
                 }
 
                 MainTab.PROFILE -> {
                     ProfileScreen(
                         user = currentUser,
-                        allRides = uiState.allRides,
+                        userRides = uiState.scopedRides,
+                        captainKyc = uiState.currentCaptainKyc,
                         cloudSyncState = uiState.cloudSyncState,
-                        onSwitchRole = viewModel::switchRole,
+                        onUpdateProfile = viewModel::updateUserProfile,
                         onSelectDefaultPayment = viewModel::selectPaymentMethod,
                         onSyncNow = viewModel::syncNow,
                         onLogout = viewModel::logout

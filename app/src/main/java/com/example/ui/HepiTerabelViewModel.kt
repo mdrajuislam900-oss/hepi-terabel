@@ -25,6 +25,7 @@ import com.example.data.model.calculateRideCommission
 import com.example.data.model.computeDistanceKm
 import com.example.data.model.formatPercent
 import com.example.data.model.formatRupee
+import com.example.data.model.haversineDistanceKm
 import com.example.data.model.resolveLandmark
 import com.example.data.model.roundToTwoDecimals
 import com.example.data.remote.CloudSyncState
@@ -140,6 +141,12 @@ data class AdminOverviewStats(
     val pendingWithdrawalsCount: Int = 0
 )
 
+data class IncomingRideRequest(
+    val ride: RideEntity,
+    val pickupDistanceKm: Double? = null,
+    val isWithinDispatchRadius: Boolean = true
+)
+
 data class MainUiState(
     val isInitialized: Boolean = false,
     val currentUser: UserEntity? = null,
@@ -154,7 +161,10 @@ data class MainUiState(
     val merchantName: String = DEFAULT_MERCHANT_NAME,
     val activeRide: RideEntity? = null,
     val searchingRides: List<RideEntity> = emptyList(),
+    val matchedIncomingRequests: List<IncomingRideRequest> = emptyList(),
+    val captainVehicleType: VehicleType = VehicleType.BIKE,
     val allRides: List<RideEntity> = emptyList(),
+    val scopedRides: List<RideEntity> = emptyList(),
     val allUsers: List<UserEntity> = emptyList(),
     val allKycs: Map<String, CaptainKycEntity> = emptyMap(),
     val allWithdrawals: List<WithdrawalEntity> = emptyList(),
@@ -401,8 +411,68 @@ class HepiTerabelViewModel(
         financeAndLocationFlow
     ) { primary, rides, admin, extras, (finance, location) ->
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(rides.nowMs))
-        val completedToday = rides.allRides.filter { ride ->
+        val user = primary.currentUser
+        val userRole = user?.userRole()
+
+        // Strict Role & Profile Isolation: Users only see their own rides
+        val scopedRides = when (userRole) {
+            UserRole.RIDER -> rides.allRides.filter { it.riderPhone == user.phone }
+            UserRole.CAPTAIN -> rides.allRides.filter { it.captainPhone == user.phone }
+            UserRole.ADMIN -> rides.allRides
+            null -> emptyList()
+        }
+
+        val scopedActiveRide = when (userRole) {
+            UserRole.RIDER -> scopedRides.firstOrNull {
+                val s = it.rideStatus()
+                s == RideStatus.SEARCHING || s == RideStatus.ACCEPTED || s == RideStatus.IN_PROGRESS
+            }
+            UserRole.CAPTAIN -> scopedRides.firstOrNull {
+                val s = it.rideStatus()
+                s == RideStatus.ACCEPTED || s == RideStatus.IN_PROGRESS
+            }
+            UserRole.ADMIN -> rides.activeRide
+            null -> null
+        }
+
+        // Strict Vehicle-Type Matching & Nearest-Captain Proximity Dispatch
+        val captainVehicle = if (userRole == UserRole.CAPTAIN && user != null) {
+            finance.kycs[user.phone]?.vehicle()
+                ?: user.vehicleTypeEnum()
+                ?: VehicleType.BIKE
+        } else {
+            VehicleType.BIKE
+        }
+
+        val captainLat = user?.liveLat
+        val captainLng = user?.liveLng
+        val matchedIncomingRequests = if (userRole == UserRole.CAPTAIN && user != null) {
+            rides.searchingRides
+                .filter { it.vehicleType.equals(captainVehicle.name, ignoreCase = true) }
+                .map { ride ->
+                    val rawDist = if (captainLat != null && captainLng != null) {
+                        val km = haversineDistanceKm(captainLat, captainLng, ride.pickupLat, ride.pickupLng)
+                        roundToTwoDecimals((km * 10.0).toInt() / 10.0)
+                    } else {
+                        null
+                    }
+                    IncomingRideRequest(
+                        ride = ride,
+                        pickupDistanceKm = rawDist,
+                        isWithinDispatchRadius = rawDist == null || rawDist <= DISPATCH_RADIUS_KM
+                    )
+                }
+                .sortedWith(
+                    compareBy<IncomingRideRequest> { it.pickupDistanceKm ?: Double.MAX_VALUE }
+                        .thenByDescending { it.ride.createdAt }
+                )
+        } else {
+            emptyList()
+        }
+
+        val completedToday = scopedRides.filter { ride ->
             ride.rideStatus() == RideStatus.COMPLETED &&
+                ride.isPaymentPaid() &&
                 ride.completedAt != null &&
                 SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(ride.completedAt)) == today
         }
@@ -457,9 +527,12 @@ class HepiTerabelViewModel(
             commissionPercent = finance.commissionPercent,
             adminUpiId = finance.adminUpiId,
             merchantName = finance.merchantName,
-            activeRide = rides.activeRide,
-            searchingRides = rides.searchingRides,
+            activeRide = scopedActiveRide,
+            searchingRides = matchedIncomingRequests.map { it.ride },
+            matchedIncomingRequests = matchedIncomingRequests,
+            captainVehicleType = captainVehicle,
             allRides = rides.allRides,
+            scopedRides = scopedRides,
             allUsers = admin.allUsers,
             allKycs = finance.kycs,
             allWithdrawals = finance.withdrawals,
@@ -678,46 +751,80 @@ class HepiTerabelViewModel(
         }
     }
 
-    fun switchRole(targetRole: UserRole) {
-        val user = _currentUser.value ?: return
-        if (user.userRole() == targetRole) return
+    fun updateUserProfile(
+        name: String,
+        profilePhotoBase64: String,
+        vehicleType: VehicleType? = null,
+        vehicleNumber: String? = null
+    ): String? {
+        val user = _currentUser.value ?: return "Not signed in"
+        val cleanName = name.trim()
+        if (cleanName.length < 2) return "Enter a valid full name"
+        if (user.userRole() == UserRole.CAPTAIN && vehicleNumber != null && vehicleNumber.trim().length < 4) {
+            return "Enter a valid vehicle number"
+        }
         viewModelScope.launch {
-            repository.switchUserRole(user.phone, targetRole)
-            _captainOtpInput.value = ""
-            _captainOtpError.value = null
-            if (targetRole == UserRole.CAPTAIN && !uiState.value.captainSession.isOnline) {
-                emitMessage("Switched to Captain mode. Go Online to accept rides!")
+            val ok = repository.updateUserProfile(
+                phone = user.phone,
+                name = cleanName,
+                profilePhotoBase64 = profilePhotoBase64,
+                vehicleType = vehicleType,
+                vehicleNumber = vehicleNumber
+            )
+            if (ok) {
+                emitMessage("Profile updated & synced to Firebase!")
             } else {
-                emitMessage("Switched to ${targetRole.label} mode")
+                emitMessage("Could not update profile right now.")
             }
+        }
+        return null
+    }
+
+    fun updateCaptainLiveLocation(lat: Double, lng: Double) {
+        val user = _currentUser.value ?: return
+        if (user.userRole() != UserRole.CAPTAIN) return
+        val isOnline = uiState.value.captainSession.isOnline
+        viewModelScope.launch {
+            repository.updateCaptainLiveLocation(user.phone, lat, lng, isOnline)
         }
     }
 
-    fun switchToCaptainAndGoOnline() {
+    fun updateActiveRideLiveLocation(rideId: String, isCaptain: Boolean, lat: Double, lng: Double) {
         val user = _currentUser.value ?: return
         viewModelScope.launch {
-            repository.switchUserRole(user.phone, UserRole.CAPTAIN)
-            val wentOnline = repository.setCaptainOnline(true, requesterPhone = user.phone)
-            _currentTab.value = MainTab.HOME
-            _captainOtpInput.value = ""
-            _captainOtpError.value = null
-            if (wentOnline) {
-                emitMessage("Captain mode active & Online!")
-            } else {
-                emitMessage("Your Captain account is blocked by Admin.")
-            }
+            repository.updateRideLiveLocation(
+                rideId = rideId,
+                isCaptain = isCaptain,
+                captainPhone = if (isCaptain) user.phone else null,
+                lat = lat,
+                lng = lng
+            )
         }
+    }
+
+    fun setFetchingGps(fetching: Boolean) {
+        _isFetchingGps.value = fetching
     }
 
     fun logout() {
-        repository.saveActiveSessionPhone(null)
+        val phoneToClear = _currentUser.value?.phone ?: _sessionPhone.value
+        placeSearchJob?.cancel()
         _sessionPhone.value = null
         _currentUser.value = null
         _loginDraft.value = LoginDraft()
+        _bookingDraft.value = BookingDraft()
+        _rideFilter.value = RideFilter.ALL
         _currentTab.value = MainTab.HOME
         _adminTab.value = AdminTab.OVERVIEW
         _captainOtpInput.value = ""
         _captainOtpError.value = null
+        _selectedReceiptRide.value = null
+        _placeSuggestions.value = emptyList()
+        _isSearchingPlaces.value = false
+        _isFetchingGps.value = false
+        viewModelScope.launch {
+            repository.clearSessionOnLogout(phoneToClear)
+        }
         emitMessage("Logged out cleanly")
     }
 
@@ -1106,9 +1213,10 @@ class HepiTerabelViewModel(
     }
 
     fun simulateIncomingRequest() {
+        val capVeh = uiState.value.captainVehicleType
         viewModelScope.launch {
-            repository.createSampleIncomingRequest()
-            emitMessage("New ride request received nearby!")
+            repository.createSampleIncomingRequest(preferredVehicleType = capVeh)
+            emitMessage("New ${capVeh.displayName} request received nearby!")
         }
     }
 
@@ -1117,7 +1225,7 @@ class HepiTerabelViewModel(
         viewModelScope.launch {
             val accepted = repository.acceptRide(rideId, user.name, user.phone)
             if (!accepted) {
-                emitMessage("Account blocked by Admin — cannot accept rides.")
+                emitMessage("Cannot accept ride — check account approval or matching vehicle type.")
                 return@launch
             }
             _captainOtpInput.value = ""
@@ -1215,6 +1323,7 @@ class HepiTerabelViewModel(
     companion object {
         private const val ADMIN_TRIGGER_NAME = "Raju Islam"
         private const val ADMIN_TRIGGER_PHONE = "6294363152"
+        const val DISPATCH_RADIUS_KM = 10.0
     }
 
     class Factory(private val repository: RideRepository) : ViewModelProvider.Factory {

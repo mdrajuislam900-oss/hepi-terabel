@@ -38,6 +38,32 @@ interface HepiTerabelDao {
         updatedAt: Long = System.currentTimeMillis()
     )
 
+    @Query(
+        """
+        UPDATE users
+        SET liveLat = :lat,
+            liveLng = :lng,
+            locationUpdatedAt = :locationUpdatedAt,
+            isOnline = :isOnline,
+            updatedAt = :locationUpdatedAt
+        WHERE phone = :phone
+        """
+    )
+    suspend fun updateUserLiveLocation(
+        phone: String,
+        lat: Double,
+        lng: Double,
+        isOnline: Boolean,
+        locationUpdatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("UPDATE users SET isOnline = :isOnline, updatedAt = :updatedAt WHERE phone = :phone")
+    suspend fun setUserOnline(
+        phone: String,
+        isOnline: Boolean,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
     // Rides (newest first)
     @Query("SELECT * FROM rides ORDER BY createdAt DESC")
     fun observeAllRides(): Flow<List<RideEntity>>
@@ -188,6 +214,40 @@ interface HepiTerabelDao {
         rideId: String,
         paymentStatus: String,
         updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query(
+        """
+        UPDATE rides
+        SET captainLiveLat = :lat,
+            captainLiveLng = :lng,
+            captainLocUpdatedAt = :locUpdatedAt,
+            updatedAt = :locUpdatedAt
+        WHERE id = :rideId
+        """
+    )
+    suspend fun updateRideCaptainLocation(
+        rideId: String,
+        lat: Double,
+        lng: Double,
+        locUpdatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query(
+        """
+        UPDATE rides
+        SET riderLiveLat = :lat,
+            riderLiveLng = :lng,
+            riderLocUpdatedAt = :locUpdatedAt,
+            updatedAt = :locUpdatedAt
+        WHERE id = :rideId
+        """
+    )
+    suspend fun updateRideRiderLocation(
+        rideId: String,
+        lat: Double,
+        lng: Double,
+        locUpdatedAt: Long = System.currentTimeMillis()
     )
 
     // Platform Settings (/settings/commissionPercent)

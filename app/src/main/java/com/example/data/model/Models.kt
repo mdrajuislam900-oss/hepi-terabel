@@ -115,17 +115,21 @@ fun resolveLandmark(query: String, fallbackIndex: Int = 0): Landmark {
     )
 }
 
-fun computeDistanceKm(pickup: Landmark, dropoff: Landmark): Double {
-    if (pickup.name.equals(dropoff.name, ignoreCase = true)) return 1.2
+fun haversineDistanceKm(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
     val earthRadiusKm = 6371.0
-    val dLat = Math.toRadians(dropoff.lat - pickup.lat)
-    val dLon = Math.toRadians(dropoff.lng - pickup.lng)
+    val dLat = Math.toRadians(lat2 - lat1)
+    val dLon = Math.toRadians(lng2 - lng1)
     val a = kotlin.math.sin(dLat / 2) * kotlin.math.sin(dLat / 2) +
-        kotlin.math.cos(Math.toRadians(pickup.lat)) *
-        kotlin.math.cos(Math.toRadians(dropoff.lat)) *
+        kotlin.math.cos(Math.toRadians(lat1)) *
+        kotlin.math.cos(Math.toRadians(lat2)) *
         kotlin.math.sin(dLon / 2) * kotlin.math.sin(dLon / 2)
     val c = 2 * kotlin.math.atan2(kotlin.math.sqrt(a), kotlin.math.sqrt(1 - a))
-    val haversineKm = earthRadiusKm * c
+    return earthRadiusKm * c
+}
+
+fun computeDistanceKm(pickup: Landmark, dropoff: Landmark): Double {
+    if (pickup.name.equals(dropoff.name, ignoreCase = true)) return 1.2
+    val haversineKm = haversineDistanceKm(pickup.lat, pickup.lng, dropoff.lat, dropoff.lng)
     val roadAdjusted = (haversineKm * 1.22).coerceIn(0.8, 120.0)
     return (roadAdjusted * 10.0).roundToInt() / 10.0
 }

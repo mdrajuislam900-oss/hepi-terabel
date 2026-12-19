@@ -112,7 +112,7 @@ fun CaptainKycScreen(
     onSaveDraft: (CaptainKycEntity) -> Unit,
     onSubmitKyc: (CaptainKycEntity) -> Unit,
     onSyncNow: () -> Unit,
-    onSwitchToRider: () -> Unit,
+    onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val initialStatus = existingKyc?.kycStatus ?: CaptainKycEntity.STATUS_NOT_SUBMITTED
@@ -123,7 +123,7 @@ fun CaptainKycScreen(
             CaptainKycPendingView(
                 kyc = existingKyc ?: CaptainKycEntity(phone = user.phone, fullName = user.name),
                 onSyncNow = onSyncNow,
-                onSwitchToRider = onSwitchToRider,
+                onLogout = onLogout,
                 modifier = modifier
             )
         }
@@ -132,7 +132,7 @@ fun CaptainKycScreen(
             CaptainKycRejectedView(
                 kyc = existingKyc ?: CaptainKycEntity(phone = user.phone, fullName = user.name),
                 onFixAndResubmit = { isEditingAfterReject = true },
-                onSwitchToRider = onSwitchToRider,
+                onLogout = onLogout,
                 modifier = modifier
             )
         }
@@ -146,7 +146,7 @@ fun CaptainKycScreen(
                     isEditingAfterReject = false
                     onSubmitKyc(finalKyc)
                 },
-                onSwitchToRider = onSwitchToRider,
+                onLogout = onLogout,
                 modifier = modifier
             )
         }
@@ -157,7 +157,7 @@ fun CaptainKycScreen(
 private fun CaptainKycPendingView(
     kyc: CaptainKycEntity,
     onSyncNow: () -> Unit,
-    onSwitchToRider: () -> Unit,
+    onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -266,15 +266,13 @@ private fun CaptainKycPendingView(
             }
 
             OutlinedButton(
-                onClick = onSwitchToRider,
+                onClick = onLogout,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
             ) {
-                Icon(imageVector = Icons.Rounded.TwoWheeler, contentDescription = null, tint = BrandBlack, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Switch to Rider Mode", color = BrandBlack, style = MaterialTheme.typography.labelLarge)
+                Text("Logout", color = BrandBlack, style = MaterialTheme.typography.labelLarge)
             }
         }
     }
@@ -284,7 +282,7 @@ private fun CaptainKycPendingView(
 private fun CaptainKycRejectedView(
     kyc: CaptainKycEntity,
     onFixAndResubmit: () -> Unit,
-    onSwitchToRider: () -> Unit,
+    onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -375,13 +373,13 @@ private fun CaptainKycRejectedView(
             }
 
             OutlinedButton(
-                onClick = onSwitchToRider,
+                onClick = onLogout,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
             ) {
-                Text("Switch to Rider Mode", color = BrandBlack, style = MaterialTheme.typography.labelLarge)
+                Text("Logout", color = BrandBlack, style = MaterialTheme.typography.labelLarge)
             }
         }
     }
@@ -393,7 +391,7 @@ private fun CaptainKycWizardView(
     existingKyc: CaptainKycEntity?,
     onSaveDraft: (CaptainKycEntity) -> Unit,
     onSubmitKyc: (CaptainKycEntity) -> Unit,
-    onSwitchToRider: () -> Unit,
+    onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -546,8 +544,8 @@ private fun CaptainKycWizardView(
                             }
                         }
 
-                        TextButton(onClick = onSwitchToRider) {
-                            Text("Rider Mode", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelSmall)
+                        TextButton(onClick = onLogout) {
+                            Text("Logout", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelSmall)
                         }
                     }
 

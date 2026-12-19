@@ -75,10 +75,11 @@ fun RidesHistoryScreen(
     filter: RideFilter,
     selectedReceiptRide: RideEntity?,
     commissionPercent: Double = DEFAULT_COMMISSION_PERCENT,
+    isCaptain: Boolean = false,
     onFilterSelect: (RideFilter) -> Unit,
     onRideClick: (RideEntity) -> Unit,
     onDismissReceipt: () -> Unit,
-    onBookRideClick: () -> Unit,
+    onPrimaryEmptyAction: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val filteredRides = when (filter) {
@@ -176,7 +177,7 @@ fun RidesHistoryScreen(
                             textAlign = TextAlign.Center
                         )
                         Button(
-                            onClick = onBookRideClick,
+                            onClick = onPrimaryEmptyAction,
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = BrandYellow,
@@ -184,10 +185,10 @@ fun RidesHistoryScreen(
                             ),
                             modifier = Modifier
                                 .height(48.dp)
-                                .testTag("empty_rides_book_button")
+                                .testTag("empty_rides_primary_button")
                         ) {
                             Text(
-                                text = "Book a Ride",
+                                text = if (isCaptain) "Go to Captain Dashboard" else "Book a Ride",
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }

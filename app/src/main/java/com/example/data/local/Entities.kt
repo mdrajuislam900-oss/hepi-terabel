@@ -14,6 +14,12 @@ data class UserEntity(
     val role: String, // UserRole.name
     val defaultPayment: String = PaymentMethod.UPI.name,
     val vehicleNumber: String = "",
+    val vehicleType: String = "", // VehicleType.name (BIKE | AUTO | CAB)
+    val profilePhotoBase64: String = "",
+    val isOnline: Boolean = false,
+    val liveLat: Double? = null,
+    val liveLng: Double? = null,
+    val locationUpdatedAt: Long = 0L,
     val isBlocked: Boolean = false,
     val earnings: Int = 0,
     val updatedAt: Long = System.currentTimeMillis()
@@ -24,6 +30,10 @@ data class UserEntity(
     fun userRole(): UserRole = runCatching { UserRole.valueOf(role) }.getOrDefault(UserRole.RIDER)
     fun paymentPref(): PaymentMethod =
         runCatching { PaymentMethod.valueOf(defaultPayment) }.getOrDefault(PaymentMethod.UPI)
+    fun vehicleTypeEnum(): VehicleType? =
+        vehicleType.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { VehicleType.valueOf(raw.uppercase()) }.getOrNull()
+        }
 }
 
 @Entity(tableName = "rides")
@@ -60,6 +70,12 @@ data class RideEntity(
     val netEarning: Double = 0.0,
     val upiUtrNumber: String = "",
     val paymentStatus: String = PAYMENT_STATUS_PENDING, // pending_confirmation | paid
+    val captainLiveLat: Double? = null,
+    val captainLiveLng: Double? = null,
+    val captainLocUpdatedAt: Long = 0L,
+    val riderLiveLat: Double? = null,
+    val riderLiveLng: Double? = null,
+    val riderLocUpdatedAt: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val completedAt: Long? = null

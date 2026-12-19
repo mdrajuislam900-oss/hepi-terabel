@@ -113,10 +113,17 @@ import com.example.ui.theme.StatusRed
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfacePage
 import com.example.ui.theme.SurfaceVariantLight
-import com.example.util.getBestLastKnownLocation
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import com.example.data.model.haversineDistanceKm
+import com.example.util.GpsLocationResult
 import com.example.util.hasLocationPermission
+import com.example.util.observeLiveLocationUpdates
 import com.example.util.openGoogleMapsNavigation
+import com.example.util.requestFreshCurrentLocation
+import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun RiderDashboardScreen(
@@ -133,6 +140,8 @@ fun RiderDashboardScreen(
     onActiveFieldChange: (LocationField) -> Unit,
     onPickLandmark: (Landmark) -> Unit,
     onUseGpsLocation: (Double, Double) -> Unit = { _, _ -> },
+    onSetFetchingGps: (Boolean) -> Unit = {},
+    onUpdateRiderLiveLocation: (String, Double, Double) -> Unit = { _, _, _ -> },
     onLocationMessage: (String) -> Unit = {},
     onSwapLocations: () -> Unit,
     onSelectVehicle: (VehicleType) -> Unit,
@@ -140,14 +149,37 @@ fun RiderDashboardScreen(
     onBookRide: () -> Unit,
     onSubmitUtr: (String, String) -> String? = { _, _ -> null },
     onMatchDemoCaptain: (String) -> Unit,
-    onSwitchToCaptain: () -> Unit,
     onCancelRide: (String) -> Unit,
     onCompleteRide: (String, Int) -> Unit,
     onCallCaptain: (String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showCancelConfirm by remember { mutableStateOf(false) }
+
+    val triggerFreshGpsFix: () -> Unit = {
+        scope.launch {
+            onSetFetchingGps(true)
+            when (val result = requestFreshCurrentLocation(context)) {
+                is GpsLocationResult.Success -> {
+                    onUseGpsLocation(result.location.latitude, result.location.longitude)
+                }
+                GpsLocationResult.PermissionDenied -> {
+                    onSetFetchingGps(false)
+                    onLocationMessage("Location permission denied. You can search any place manually.")
+                }
+                GpsLocationResult.GpsDisabled -> {
+                    onSetFetchingGps(false)
+                    onLocationMessage("GPS / Location is turned off. Enable Location in device settings and retry.")
+                }
+                GpsLocationResult.Timeout -> {
+                    onSetFetchingGps(false)
+                    onLocationMessage("Timed out getting GPS signal. Move outdoors or search manually.")
+                }
+            }
+        }
+    }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -155,12 +187,7 @@ fun RiderDashboardScreen(
         val granted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         if (granted) {
-            val loc = getBestLastKnownLocation(context)
-            if (loc != null) {
-                onUseGpsLocation(loc.latitude, loc.longitude)
-            } else {
-                onLocationMessage("GPS fix unavailable yet. Turn on Location and try again.")
-            }
+            triggerFreshGpsFix()
         } else {
             onLocationMessage("Location permission denied. You can search any place manually.")
         }
@@ -168,12 +195,7 @@ fun RiderDashboardScreen(
 
     val handleUseGpsClick: () -> Unit = {
         if (hasLocationPermission(context)) {
-            val loc = getBestLastKnownLocation(context)
-            if (loc != null) {
-                onUseGpsLocation(loc.latitude, loc.longitude)
-            } else {
-                onLocationMessage("GPS fix unavailable yet. Turn on Location and try again.")
-            }
+            triggerFreshGpsFix()
         } else {
             locationPermissionLauncher.launch(
                 arrayOf(
@@ -184,13 +206,27 @@ fun RiderDashboardScreen(
         }
     }
 
+    // Continuous real-time Rider GPS streaming during active ride
+    val trackedRideId = activeRide?.takeIf {
+        it.rideStatus() == RideStatus.ACCEPTED || it.rideStatus() == RideStatus.IN_PROGRESS
+    }?.id
+    LaunchedEffect(trackedRideId) {
+        if (trackedRideId != null && hasLocationPermission(context)) {
+            observeLiveLocationUpdates(context, minTimeMs = 4000L, minDistanceM = 8f).collect { loc ->
+                onUpdateRiderLiveLocation(trackedRideId, loc.latitude, loc.longitude)
+            }
+        }
+    }
+
     val mapPickup = if (activeRide != null) {
         Landmark(
             id = "active_p",
             name = activeRide.pickupName,
             area = "",
             mapX = activeRide.pickupX,
-            mapY = activeRide.pickupY
+            mapY = activeRide.pickupY,
+            lat = activeRide.pickupLat,
+            lng = activeRide.pickupLng
         )
     } else bookingDraft.pickupLandmark
 
@@ -200,9 +236,16 @@ fun RiderDashboardScreen(
             name = activeRide.dropoffName,
             area = "",
             mapX = activeRide.dropoffX,
-            mapY = activeRide.dropoffY
+            mapY = activeRide.dropoffY,
+            lat = activeRide.dropoffLat,
+            lng = activeRide.dropoffLng
         )
     } else bookingDraft.dropoffLandmark
+
+    val isLiveTrackingActive = activeRide != null &&
+        (activeRide.rideStatus() == RideStatus.ACCEPTED || activeRide.rideStatus() == RideStatus.IN_PROGRESS) &&
+        ((activeRide.captainLiveLat != null && activeRide.captainLiveLng != null) ||
+            (activeRide.riderLiveLat != null && activeRide.riderLiveLng != null))
 
     Column(
         modifier = modifier
@@ -211,7 +254,7 @@ fun RiderDashboardScreen(
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Top Interactive Mock Map with Floating Brand & Quick Role Pill
+        // Top Interactive Live Map with Floating Brand & Rider Role Pill
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -224,6 +267,12 @@ fun RiderDashboardScreen(
                 onLandmarkTap = { lm ->
                     if (activeRide == null) onPickLandmark(lm)
                 },
+                captainLiveLat = activeRide?.captainLiveLat,
+                captainLiveLng = activeRide?.captainLiveLng,
+                riderLiveLat = activeRide?.riderLiveLat,
+                riderLiveLng = activeRide?.riderLiveLng,
+                vehicleType = activeRide?.vehicle() ?: bookingDraft.selectedVehicle,
+                isLiveGpsActive = isLiveTrackingActive,
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -246,26 +295,26 @@ fun RiderDashboardScreen(
                 }
 
                 Surface(
-                    onClick = onSwitchToCaptain,
                     shape = RoundedCornerShape(50),
                     color = BrandBlack,
                     shadowElevation = 4.dp,
-                    modifier = Modifier.testTag("rider_switch_captain_chip")
+                    modifier = Modifier.testTag("rider_role_badge")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.SportsMotorsports,
-                            contentDescription = "Switch to Captain mode",
+                            imageVector = Icons.Rounded.TripOrigin,
+                            contentDescription = "Rider Account",
                             tint = BrandYellow,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "Captain",
-                            style = MaterialTheme.typography.labelMedium,
+                            text = "RIDER",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
                             color = Color.White,
                             maxLines = 1
                         )
@@ -334,7 +383,6 @@ fun RiderDashboardScreen(
                             merchantName = merchantName,
                             onSubmitUtr = { utr -> onSubmitUtr(ride.id, utr) },
                             onMatchNow = { onMatchDemoCaptain(ride.id) },
-                            onSwitchToCaptain = onSwitchToCaptain,
                             onCancel = { showCancelConfirm = true }
                         )
                     }
@@ -920,7 +968,6 @@ private fun SearchingCaptainCard(
     merchantName: String,
     onSubmitUtr: (String) -> String?,
     onMatchNow: () -> Unit,
-    onSwitchToCaptain: () -> Unit,
     onCancel: () -> Unit
 ) {
     val pulse = rememberInfiniteTransition(label = "searching_badge")
@@ -1027,7 +1074,6 @@ private fun SearchingCaptainCard(
                     )
                 }
 
-                // Helpful Cross-Role & Demo Buttons
                 Button(
                     onClick = onMatchNow,
                     shape = RoundedCornerShape(14.dp),
@@ -1042,28 +1088,6 @@ private fun SearchingCaptainCard(
                 ) {
                     Text(
                         text = "Match Nearby Captain Now",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = onSwitchToCaptain,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("searching_switch_to_captain_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SportsMotorsports,
-                        contentDescription = null,
-                        tint = BrandBlack,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Open Captain Mode to Accept",
-                        color = BrandBlack,
                         style = MaterialTheme.typography.labelLarge
                     )
                 }
@@ -1124,8 +1148,19 @@ private fun ConfirmedRideCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     StatusPill(status = ride.rideStatus())
+                    val liveEtaLabel = if (ride.captainLiveLat != null && ride.captainLiveLng != null) {
+                        val targetLat = if (isInProgress) ride.dropoffLat else ride.pickupLat
+                        val targetLng = if (isInProgress) ride.dropoffLng else ride.pickupLng
+                        val distKm = haversineDistanceKm(ride.captainLiveLat, ride.captainLiveLng, targetLat, targetLng)
+                        val etaMin = (distKm * 2.6).roundToInt().coerceAtLeast(1)
+                        String.format(Locale.US, "%.1f km · ~%d min away", distKm, etaMin)
+                    } else if (isInProgress) {
+                        "Heading to destination"
+                    } else {
+                        "Arriving soon"
+                    }
                     Text(
-                        text = if (isInProgress) "Heading to destination" else "Arriving in 3 min",
+                        text = liveEtaLabel,
                         style = MaterialTheme.typography.labelMedium,
                         color = if (isInProgress) StatusGreen else BrandMuted
                     )

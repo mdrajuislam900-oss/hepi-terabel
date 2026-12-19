@@ -67,6 +67,22 @@ interface RideRepository {
     suspend fun switchUserRole(phone: String, newRole: UserRole)
     suspend fun updatePaymentPreference(phone: String, method: PaymentMethod)
     suspend fun setCaptainBlocked(phone: String, blocked: Boolean)
+    suspend fun updateUserProfile(
+        phone: String,
+        name: String,
+        profilePhotoBase64: String,
+        vehicleType: VehicleType? = null,
+        vehicleNumber: String? = null
+    ): Boolean
+    suspend fun updateCaptainLiveLocation(phone: String, lat: Double, lng: Double, isOnline: Boolean)
+    suspend fun updateRideLiveLocation(
+        rideId: String,
+        isCaptain: Boolean,
+        captainPhone: String?,
+        lat: Double,
+        lng: Double
+    )
+    suspend fun clearSessionOnLogout(phone: String?)
 
     // Captain KYC & Verification
     suspend fun saveCaptainKyc(kyc: CaptainKycEntity)
@@ -104,7 +120,7 @@ interface RideRepository {
         paymentMethod: PaymentMethod
     ): RideEntity
 
-    suspend fun createSampleIncomingRequest(): RideEntity
+    suspend fun createSampleIncomingRequest(preferredVehicleType: VehicleType? = null): RideEntity
     suspend fun acceptRide(rideId: String, captainName: String, captainPhone: String): Boolean
     suspend fun assignDemoCaptain(rideId: String)
     suspend fun startRideWithOtp(rideId: String, enteredOtp: String): Boolean
@@ -187,6 +203,7 @@ class LocalRoomRideRepository(
                         role = UserRole.CAPTAIN.name,
                         defaultPayment = PaymentMethod.UPI.name,
                         vehicleNumber = primaryPlate,
+                        vehicleType = vehicleType.name,
                         isBlocked = false,
                         updatedAt = 1L
                     )
@@ -262,22 +279,43 @@ class LocalRoomRideRepository(
                     }
                 }
 
-                // Reconcile Users (/users/{userId})
+                // Reconcile Users (/users/{userId}) and Captains (/captains/{captainId})
                 val localUsers = dao.getAllUsersList().associateBy { it.phone }
                 if (remote.users.isEmpty()) {
-                    localUsers.values.forEach { rtdbClient.putUser(it) }
+                    localUsers.values.forEach { u ->
+                        rtdbClient.putUser(u)
+                        if (u.userRole() == UserRole.CAPTAIN) {
+                            val kycStatus = dao.getKyc(u.phone)?.kycStatus ?: CaptainKycEntity.STATUS_NOT_SUBMITTED
+                            rtdbClient.putCaptainProfile(u, kycStatus)
+                        }
+                    }
                 } else {
                     val remoteUserMap = remote.users.associateBy { it.phone }
                     remote.users.forEach { r ->
                         val l = localUsers[r.phone]
                         if (l == null || r.updatedAt >= l.updatedAt) {
-                            dao.upsertUser(r)
+                            val keepLocalPhoto = r.profilePhotoBase64.ifBlank { l?.profilePhotoBase64.orEmpty() }
+                            val keepLocalVeh = r.vehicleType.ifBlank { l?.vehicleType.orEmpty() }
+                            val useLocalLoc = l != null && l.locationUpdatedAt > r.locationUpdatedAt
+                            dao.upsertUser(
+                                r.copy(
+                                    profilePhotoBase64 = keepLocalPhoto,
+                                    vehicleType = keepLocalVeh,
+                                    liveLat = if (useLocalLoc) l.liveLat else r.liveLat,
+                                    liveLng = if (useLocalLoc) l.liveLng else r.liveLng,
+                                    locationUpdatedAt = if (useLocalLoc) l.locationUpdatedAt else r.locationUpdatedAt
+                                )
+                            )
                         }
                     }
                     localUsers.values.forEach { l ->
                         val r = remoteUserMap[l.phone]
                         if (r == null || l.updatedAt > r.updatedAt) {
                             rtdbClient.putUser(l)
+                            if (l.userRole() == UserRole.CAPTAIN) {
+                                val kycStatus = dao.getKyc(l.phone)?.kycStatus ?: CaptainKycEntity.STATUS_NOT_SUBMITTED
+                                rtdbClient.putCaptainProfile(l, kycStatus)
+                            }
                         }
                     }
                 }
@@ -304,7 +342,18 @@ class LocalRoomRideRepository(
                 remote.rides.forEach { r ->
                     val l = localRides[r.id]
                     if (l == null || r.updatedAt >= l.updatedAt) {
-                        dao.upsertRide(r)
+                        val useLocalCapLoc = l != null && l.captainLocUpdatedAt > r.captainLocUpdatedAt
+                        val useLocalRiderLoc = l != null && l.riderLocUpdatedAt > r.riderLocUpdatedAt
+                        dao.upsertRide(
+                            r.copy(
+                                captainLiveLat = if (useLocalCapLoc) l.captainLiveLat else r.captainLiveLat,
+                                captainLiveLng = if (useLocalCapLoc) l.captainLiveLng else r.captainLiveLng,
+                                captainLocUpdatedAt = if (useLocalCapLoc) l.captainLocUpdatedAt else r.captainLocUpdatedAt,
+                                riderLiveLat = if (useLocalRiderLoc) l.riderLiveLat else r.riderLiveLat,
+                                riderLiveLng = if (useLocalRiderLoc) l.riderLiveLng else r.riderLiveLng,
+                                riderLocUpdatedAt = if (useLocalRiderLoc) l.riderLocUpdatedAt else r.riderLocUpdatedAt
+                            )
+                        )
                     }
                 }
                 localRides.values.forEach { l ->
@@ -432,6 +481,13 @@ class LocalRoomRideRepository(
         val existing = dao.getUser(cleanPhone)
         val assignedPlate = existing?.vehicleNumber.orEmpty()
         val isNewCaptain = role == UserRole.CAPTAIN && existing == null
+        val kycExisting = dao.getKyc(cleanPhone)
+        val resolvedVehicleType = when {
+            !existing?.vehicleType.isNullOrBlank() -> existing!!.vehicleType
+            kycExisting != null && kycExisting.vehicleType.isNotBlank() -> kycExisting.vehicleType
+            role == UserRole.CAPTAIN -> VehicleType.BIKE.name
+            else -> ""
+        }
 
         val user = UserEntity(
             phone = cleanPhone,
@@ -439,6 +495,12 @@ class LocalRoomRideRepository(
             role = role.name,
             defaultPayment = existing?.defaultPayment ?: PaymentMethod.UPI.name,
             vehicleNumber = assignedPlate,
+            vehicleType = resolvedVehicleType,
+            profilePhotoBase64 = existing?.profilePhotoBase64.orEmpty(),
+            isOnline = existing?.isOnline ?: false,
+            liveLat = existing?.liveLat,
+            liveLng = existing?.liveLng,
+            locationUpdatedAt = existing?.locationUpdatedAt ?: 0L,
             isBlocked = if (isNewCaptain) true else (existing?.isBlocked ?: false),
             earnings = existing?.earnings ?: 0,
             updatedAt = System.currentTimeMillis()
@@ -447,17 +509,23 @@ class LocalRoomRideRepository(
         saveActiveSessionPhone(cleanPhone)
         pushUserAsync(user)
 
-        if (role == UserRole.CAPTAIN && dao.getKyc(cleanPhone) == null) {
-            val kyc = CaptainKycEntity(
-                phone = cleanPhone,
-                fullName = user.name,
-                vehicleType = VehicleType.BIKE.name,
-                vehicleNumber = assignedPlate,
-                kycStatus = CaptainKycEntity.STATUS_NOT_SUBMITTED,
-                updatedAt = System.currentTimeMillis()
-            )
-            dao.upsertKyc(kyc)
-            pushKycAsync(kyc)
+        if (role == UserRole.CAPTAIN) {
+            val kycStatus = if (kycExisting == null) {
+                val kyc = CaptainKycEntity(
+                    phone = cleanPhone,
+                    fullName = user.name,
+                    vehicleType = VehicleType.BIKE.name,
+                    vehicleNumber = assignedPlate,
+                    kycStatus = CaptainKycEntity.STATUS_NOT_SUBMITTED,
+                    updatedAt = System.currentTimeMillis()
+                )
+                dao.upsertKyc(kyc)
+                pushKycAsync(kyc)
+                kyc.kycStatus
+            } else {
+                kycExisting.kycStatus
+            }
+            syncScope.launch { rtdbClient.putCaptainProfile(user, kycStatus) }
         }
         return user
     }
@@ -517,6 +585,8 @@ class LocalRoomRideRepository(
     override suspend fun setCaptainBlocked(phone: String, blocked: Boolean) {
         val now = System.currentTimeMillis()
         dao.setUserBlocked(phone, blocked, now)
+        val user = dao.getUser(phone)
+        val kycStatus = dao.getKyc(phone)?.kycStatus ?: CaptainKycEntity.STATUS_NOT_SUBMITTED
         syncScope.launch {
             handleWriteResult(
                 rtdbClient.patchCaptainApproval(
@@ -525,10 +595,124 @@ class LocalRoomRideRepository(
                     updatedAt = now
                 )
             )
+            if (user != null && user.userRole() == UserRole.CAPTAIN) {
+                rtdbClient.putCaptainProfile(user.copy(isBlocked = blocked, updatedAt = now), kycStatus)
+            }
         }
         if (blocked && getActiveSessionPhone() == phone) {
             setCaptainOnline(false)
         }
+    }
+
+    override suspend fun updateUserProfile(
+        phone: String,
+        name: String,
+        profilePhotoBase64: String,
+        vehicleType: VehicleType?,
+        vehicleNumber: String?
+    ): Boolean {
+        val existing = dao.getUser(phone) ?: return false
+        val cleanName = name.trim().ifBlank { existing.name }
+        val now = System.currentTimeMillis()
+        val isCaptain = existing.userRole() == UserRole.CAPTAIN
+        val resolvedVehType = if (isCaptain) {
+            (vehicleType?.name ?: existing.vehicleType.ifBlank { VehicleType.BIKE.name }).uppercase(Locale.US)
+        } else {
+            existing.vehicleType
+        }
+        val resolvedVehNum = if (isCaptain) {
+            vehicleNumber?.trim()?.uppercase(Locale.US) ?: existing.vehicleNumber
+        } else {
+            existing.vehicleNumber
+        }
+
+        val updated = existing.copy(
+            name = cleanName,
+            profilePhotoBase64 = profilePhotoBase64,
+            vehicleType = resolvedVehType,
+            vehicleNumber = resolvedVehNum,
+            updatedAt = now
+        )
+        dao.upsertUser(updated)
+        pushUserAsync(updated)
+
+        if (isCaptain) {
+            val existingKyc = dao.getKyc(phone)
+            if (existingKyc != null) {
+                val syncedKyc = existingKyc.copy(
+                    fullName = cleanName,
+                    vehicleType = resolvedVehType,
+                    vehicleNumber = resolvedVehNum,
+                    selfieBase64 = profilePhotoBase64.ifBlank { existingKyc.selfieBase64 },
+                    updatedAt = now
+                )
+                dao.upsertKyc(syncedKyc)
+                pushKycAsync(syncedKyc)
+            }
+            val kycStatus = existingKyc?.kycStatus ?: CaptainKycEntity.STATUS_NOT_SUBMITTED
+            syncScope.launch {
+                handleWriteResult(rtdbClient.putCaptainProfile(updated, kycStatus))
+            }
+        }
+        return true
+    }
+
+    override suspend fun updateCaptainLiveLocation(phone: String, lat: Double, lng: Double, isOnline: Boolean) {
+        val now = System.currentTimeMillis()
+        dao.updateUserLiveLocation(phone = phone, lat = lat, lng = lng, isOnline = isOnline, locationUpdatedAt = now)
+        syncScope.launch {
+            handleWriteResult(
+                rtdbClient.patchCaptainLocation(
+                    phone = phone,
+                    lat = lat,
+                    lng = lng,
+                    timestamp = now,
+                    isOnline = isOnline
+                )
+            )
+        }
+    }
+
+    override suspend fun updateRideLiveLocation(
+        rideId: String,
+        isCaptain: Boolean,
+        captainPhone: String?,
+        lat: Double,
+        lng: Double
+    ) {
+        val now = System.currentTimeMillis()
+        if (isCaptain) {
+            dao.updateRideCaptainLocation(rideId = rideId, lat = lat, lng = lng, locUpdatedAt = now)
+            if (!captainPhone.isNullOrBlank()) {
+                dao.updateUserLiveLocation(phone = captainPhone, lat = lat, lng = lng, isOnline = true, locationUpdatedAt = now)
+            }
+            syncScope.launch {
+                rtdbClient.patchRideCaptainLocation(rideId, lat, lng, now)
+                if (!captainPhone.isNullOrBlank()) {
+                    rtdbClient.patchCaptainLocation(captainPhone, lat, lng, now, isOnline = true)
+                }
+            }
+        } else {
+            dao.updateRideRiderLocation(rideId = rideId, lat = lat, lng = lng, locUpdatedAt = now)
+            syncScope.launch {
+                rtdbClient.patchRideRiderLocation(rideId, lat, lng, now)
+            }
+        }
+    }
+
+    override suspend fun clearSessionOnLogout(phone: String?) {
+        if (!phone.isNullOrBlank()) {
+            val existing = dao.getUser(phone)
+            if (existing?.userRole() == UserRole.CAPTAIN && existing.isOnline) {
+                val now = System.currentTimeMillis()
+                dao.setUserOnline(phone, isOnline = false, updatedAt = now)
+                syncScope.launch {
+                    rtdbClient.patchCaptainOnlineStatus(phone, isOnline = false, updatedAt = now)
+                }
+            }
+        }
+        setCaptainOnline(false)
+        saveActiveSessionPhone(null)
     }
 
     override suspend fun saveCaptainKyc(kyc: CaptainKycEntity) {
@@ -537,16 +721,21 @@ class LocalRoomRideRepository(
         dao.upsertKyc(stamped)
         pushKycAsync(stamped)
 
-        // Sync vehicle number & name back to user record
+        // Sync vehicle type, vehicle number, name, and selfie back to user & /captains record
         val existingUser = dao.getUser(kyc.phone)
         if (existingUser != null) {
             val updatedUser = existingUser.copy(
                 name = kyc.fullName.ifBlank { existingUser.name },
+                vehicleType = kyc.vehicleType.uppercase(Locale.US).ifBlank { existingUser.vehicleType },
                 vehicleNumber = kyc.vehicleNumber.ifBlank { existingUser.vehicleNumber },
+                profilePhotoBase64 = existingUser.profilePhotoBase64.ifBlank { kyc.selfieBase64 },
                 updatedAt = now
             )
             dao.upsertUser(updatedUser)
             pushUserAsync(updatedUser)
+            syncScope.launch {
+                rtdbClient.putCaptainProfile(updatedUser, stamped.kycStatus)
+            }
         }
     }
 
@@ -561,6 +750,7 @@ class LocalRoomRideRepository(
         dao.upsertKyc(approvedKyc)
         dao.setUserBlocked(phone, false, now)
         pushKycAsync(approvedKyc)
+        val user = dao.getUser(phone)
         syncScope.launch {
             handleWriteResult(
                 rtdbClient.patchCaptainApproval(
@@ -569,6 +759,17 @@ class LocalRoomRideRepository(
                     updatedAt = now
                 )
             )
+            if (user != null) {
+                rtdbClient.putCaptainProfile(
+                    user.copy(
+                        isBlocked = false,
+                        vehicleType = approvedKyc.vehicleType.ifBlank { user.vehicleType },
+                        vehicleNumber = approvedKyc.vehicleNumber.ifBlank { user.vehicleNumber },
+                        updatedAt = now
+                    ),
+                    CaptainKycEntity.STATUS_APPROVED
+                )
+            }
         }
     }
 
@@ -583,6 +784,7 @@ class LocalRoomRideRepository(
         dao.upsertKyc(rejectedKyc)
         dao.setUserBlocked(phone, true, now)
         pushKycAsync(rejectedKyc)
+        val user = dao.getUser(phone)
         syncScope.launch {
             handleWriteResult(
                 rtdbClient.patchCaptainApproval(
@@ -591,6 +793,12 @@ class LocalRoomRideRepository(
                     updatedAt = now
                 )
             )
+            if (user != null) {
+                rtdbClient.putCaptainProfile(
+                    user.copy(isBlocked = true, updatedAt = now),
+                    CaptainKycEntity.STATUS_REJECTED
+                )
+            }
         }
         if (getActiveSessionPhone() == phone) {
             setCaptainOnline(false)
@@ -782,11 +990,11 @@ class LocalRoomRideRepository(
         return ride
     }
 
-    override suspend fun createSampleIncomingRequest(): RideEntity {
+    override suspend fun createSampleIncomingRequest(preferredVehicleType: VehicleType?): RideEntity {
         val landmarks = com.example.data.model.DEFAULT_LANDMARKS.shuffled()
         val pickup = landmarks[0]
         val dropoff = landmarks[1]
-        val vehicleType = VehicleType.entries.random()
+        val vehicleType = preferredVehicleType ?: VehicleType.entries.random()
         val distanceKm = computeDistanceKm(pickup, dropoff)
         val rate = currentRateFor(vehicleType)
         val riderNames = listOf("Priya Sharma", "Ananya Rao", "Siddharth Patel", "Kavya Menon", "Kabir Joshi")
@@ -840,7 +1048,13 @@ class LocalRoomRideRepository(
             return false
         }
         val ride = dao.getRideById(rideId) ?: return false
-        val plate = captain.vehicleNumber.ifBlank { generateVehicleNumber(ride.vehicle()) }
+        val captainVehicleType = kyc.vehicleType.ifBlank { captain.vehicleType }
+        if (captainVehicleType.isNotBlank() &&
+            !ride.vehicleType.equals(captainVehicleType, ignoreCase = true)
+        ) {
+            return false
+        }
+        val plate = captain.vehicleNumber.ifBlank { kyc.vehicleNumber }.ifBlank { generateVehicleNumber(ride.vehicle()) }
         val now = System.currentTimeMillis()
         dao.assignCaptain(
             rideId = rideId,
@@ -979,6 +1193,16 @@ class LocalRoomRideRepository(
                     dayKey = today
                 )
             )
+        }
+        val targetPhone = requesterPhone ?: getActiveSessionPhone()
+        if (!targetPhone.isNullOrBlank()) {
+            val u = dao.getUser(targetPhone)
+            if (u?.userRole() == UserRole.CAPTAIN) {
+                dao.setUserOnline(targetPhone, isOnline = online, updatedAt = now)
+                syncScope.launch {
+                    rtdbClient.patchCaptainOnlineStatus(targetPhone, isOnline = online, updatedAt = now)
+                }
+            }
         }
         return true
     }
