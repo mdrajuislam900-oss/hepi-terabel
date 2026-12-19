@@ -858,7 +858,15 @@ private fun CaptainActiveRideCard(
                         color = BrandBlack
                     )
                     Text(
-                        text = "${ride.vehicle().displayName} · ${String.format(Locale.US, "%.1f km", ride.distanceKm)}",
+                        text = buildString {
+                            append(ride.vehicle().displayName)
+                            append(" · ")
+                            append(String.format(Locale.US, "%.1f km", ride.distanceKm))
+                            if (ride.riderPhone.isNotBlank()) {
+                                append(" · ")
+                                append(ride.riderPhone)
+                            }
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = BrandMuted
                     )
@@ -872,7 +880,7 @@ private fun CaptainActiveRideCard(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Call,
-                        contentDescription = "Call Rider",
+                        contentDescription = "Call ${ride.riderName}",
                         tint = StatusGreen
                     )
                 }

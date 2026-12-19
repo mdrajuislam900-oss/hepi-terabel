@@ -50,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -75,6 +76,7 @@ import com.example.ui.theme.BrandYellow
 import com.example.ui.theme.HepiTerabelTheme
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfacePage
+import com.example.util.openPhoneDialer
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -152,6 +154,7 @@ private val ADMIN_NAV_DESTINATIONS = listOf(
 
 @Composable
 private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
+    val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -397,12 +400,13 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                             onSwapLocations = viewModel::swapLocations,
                             onSelectVehicle = viewModel::selectVehicle,
                             onSelectPayment = viewModel::selectPaymentMethod,
+                            onUpdateRidePaymentMethod = viewModel::updateRidePaymentMethod,
                             onBookRide = viewModel::bookRide,
                             onSubmitUtr = viewModel::submitRideUpiUtr,
                             onMatchDemoCaptain = viewModel::matchDemoCaptainNow,
                             onCancelRide = viewModel::cancelRide,
                             onCompleteRide = { id, fare -> viewModel.completeRide(id, fare, isCaptain = false) },
-                            onCallCaptain = viewModel::notifyPhoneAction
+                            onCallCaptain = { _, phone -> openPhoneDialer(context, phone) }
                         )
                     } else {
                         val captainKyc = uiState.currentCaptainKyc
@@ -443,7 +447,7 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                                 onCancelRide = viewModel::cancelRide,
                                 onVerifyRidePayment = viewModel::verifyRidePayment,
                                 onCreateDemoRequest = viewModel::simulateIncomingRequest,
-                                onCallRider = viewModel::notifyPhoneAction
+                                onCallRider = { _, phone -> openPhoneDialer(context, phone) }
                             )
                         }
                     }

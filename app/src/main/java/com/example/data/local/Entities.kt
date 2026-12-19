@@ -12,7 +12,7 @@ data class UserEntity(
     @PrimaryKey val phone: String,
     val name: String,
     val role: String, // UserRole.name
-    val defaultPayment: String = PaymentMethod.UPI.name,
+    val defaultPayment: String = PaymentMethod.CASH.name,
     val vehicleNumber: String = "",
     val vehicleType: String = "", // VehicleType.name (BIKE | AUTO | CAB)
     val profilePhotoBase64: String = "",
@@ -29,7 +29,7 @@ data class UserEntity(
 
     fun userRole(): UserRole = runCatching { UserRole.valueOf(role) }.getOrDefault(UserRole.RIDER)
     fun paymentPref(): PaymentMethod =
-        runCatching { PaymentMethod.valueOf(defaultPayment) }.getOrDefault(PaymentMethod.UPI)
+        runCatching { PaymentMethod.valueOf(defaultPayment) }.getOrDefault(PaymentMethod.CASH)
     fun vehicleTypeEnum(): VehicleType? =
         vehicleType.takeIf { it.isNotBlank() }?.let { raw ->
             runCatching { VehicleType.valueOf(raw.uppercase()) }.getOrNull()
@@ -163,7 +163,7 @@ data class CaptainKycEntity(
 data class PlatformSettingsEntity(
     @PrimaryKey val id: Int = 1,
     val commissionPercent: Double = 10.0,
-    val adminUpiId: String = "",
+    val adminUpiId: String = "6294363152@slc",
     val merchantName: String = "Hepi Terabel",
     val updatedAt: Long = 1L
 )

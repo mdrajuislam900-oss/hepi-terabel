@@ -228,6 +228,19 @@ class FirebaseRtdbClient(
     suspend fun putRide(ride: RideEntity): FetchResult<Unit> =
         putJson("rides/${ride.id}", ride.toJson())
 
+    suspend fun patchRidePaymentMethod(
+        rideId: String,
+        paymentMethod: PaymentMethod,
+        updatedAt: Long
+    ): FetchResult<Unit> =
+        patchJson(
+            "rides/$rideId",
+            JSONObject().apply {
+                put("paymentMethod", if (paymentMethod == PaymentMethod.CASH) "Cash" else "UPI")
+                put("updatedAt", updatedAt)
+            }
+        )
+
     suspend fun putFareRate(rate: FareRateEntity): FetchResult<Unit> =
         putJson("fares/${rate.vehicleType.lowercase(Locale.US)}", rate.toJson())
 
@@ -478,15 +491,34 @@ class FirebaseRtdbClient(
             val capLoc = item.optJSONObject("captainLocation")
             val riderLoc = item.optJSONObject("riderLocation")
 
+            val parsedRiderPhone = item.optString("riderPhone", "")
+                .trim()
+                .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                ?: item.optString("riderId", "")
+                    .trim()
+                    .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    .orEmpty()
+            val parsedCaptainPhone = item.optString("captainPhone", "")
+                .trim()
+                .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                ?: item.optString("captainId", "")
+                    .trim()
+                    .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            val parsedRiderName = item.optString("riderName", "")
+                .trim()
+                .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                ?: "Rider"
+
             list.add(
                 RideEntity(
                     id = id,
-                    riderName = item.optString("riderName", "Rider"),
-                    riderPhone = item.optString("riderPhone", ""),
-                    captainName = item.optString("captainName").ifBlank { null }
-                        ?.takeIf { it != "null" },
-                    captainPhone = item.optString("captainPhone").ifBlank { null }
-                        ?.takeIf { it != "null" },
+                    riderName = parsedRiderName,
+                    riderPhone = parsedRiderPhone,
+                    captainName = item.optString("captainName")
+                        .trim()
+                        .ifBlank { null }
+                        ?.takeIf { !it.equals("null", ignoreCase = true) },
+                    captainPhone = parsedCaptainPhone,
                     captainRating = item.optDouble("captainRating", 4.9),
                     vehicleNumber = item.optString("vehicleNumber").ifBlank { null }
                         ?.takeIf { it != "null" },
@@ -505,7 +537,7 @@ class FirebaseRtdbClient(
                     fareAmount = fare,
                     baseFare = item.optInt("baseFare", vehicleEnum.baseFare),
                     distanceCharge = item.optInt("distanceCharge", (fare - vehicleEnum.baseFare).coerceAtLeast(0)),
-                    paymentMethod = item.optString("paymentMethod", "UPI").uppercase(Locale.US),
+                    paymentMethod = item.optString("paymentMethod", "CASH").uppercase(Locale.US),
                     otp = item.optString("otp", "0000"),
                     status = statusEnum.name,
                     createdByRole = item.optString("createdByRole", "RIDER").uppercase(Locale.US),
@@ -572,7 +604,9 @@ class FirebaseRtdbClient(
         } else {
             DEFAULT_COMMISSION_PERCENT
         }
-        val adminUpi = obj.optString("adminUpiId", DEFAULT_ADMIN_UPI_ID).trim()
+        val adminUpi = obj.optString("adminUpiId", DEFAULT_ADMIN_UPI_ID)
+            .trim()
+            .ifBlank { DEFAULT_ADMIN_UPI_ID }
         val merchant = obj.optString("merchantName", DEFAULT_MERCHANT_NAME)
             .trim()
             .ifBlank { DEFAULT_MERCHANT_NAME }

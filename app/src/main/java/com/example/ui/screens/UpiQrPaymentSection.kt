@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.RideEntity
+import com.example.data.model.DEFAULT_ADMIN_UPI_ID
 import com.example.data.model.DEFAULT_MERCHANT_NAME
 import com.example.ui.components.MonoBadge
 import com.example.ui.theme.BrandBlack
@@ -291,7 +292,7 @@ fun RiderUpiQrPaymentCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val cleanUpi = adminUpiId.trim()
+    val cleanUpi = adminUpiId.trim().ifBlank { DEFAULT_ADMIN_UPI_ID }
     val cleanMerchant = merchantName.trim().ifBlank { DEFAULT_MERCHANT_NAME }
     val hasUpiConfigured = cleanUpi.contains("@") && cleanUpi.length >= 5
 

@@ -190,7 +190,7 @@ fun generateVehicleNumber(vehicleType: VehicleType): String {
 }
 
 const val DEFAULT_COMMISSION_PERCENT = 10.0
-const val DEFAULT_ADMIN_UPI_ID = ""
+const val DEFAULT_ADMIN_UPI_ID = "6294363152@slc"
 const val DEFAULT_MERCHANT_NAME = "Hepi Terabel"
 
 fun roundToTwoDecimals(value: Double): Double =

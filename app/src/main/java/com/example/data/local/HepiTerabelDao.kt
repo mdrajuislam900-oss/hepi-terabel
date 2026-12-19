@@ -219,6 +219,20 @@ interface HepiTerabelDao {
     @Query(
         """
         UPDATE rides
+        SET paymentMethod = :paymentMethod,
+            updatedAt = :updatedAt
+        WHERE id = :rideId
+        """
+    )
+    suspend fun updateRidePaymentMethod(
+        rideId: String,
+        paymentMethod: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query(
+        """
+        UPDATE rides
         SET captainLiveLat = :lat,
             captainLiveLng = :lng,
             captainLocUpdatedAt = :locUpdatedAt,

@@ -95,6 +95,7 @@ interface RideRepository {
     suspend fun updateUpiSettings(adminUpiId: String, merchantName: String)
     suspend fun submitRideUpiUtr(rideId: String, utr: String)
     suspend fun verifyRidePayment(rideId: String)
+    suspend fun updateRidePaymentMethod(rideId: String, paymentMethod: PaymentMethod)
 
     // Withdrawals & Payouts
     suspend fun requestWithdrawal(
@@ -876,6 +877,24 @@ class LocalRoomRideRepository(
             updatedAt = now
         )
         dao.getRideById(rideId)?.let { pushRideAsync(it) }
+    }
+
+    override suspend fun updateRidePaymentMethod(rideId: String, paymentMethod: PaymentMethod) {
+        val now = System.currentTimeMillis()
+        dao.updateRidePaymentMethod(
+            rideId = rideId,
+            paymentMethod = paymentMethod.name,
+            updatedAt = now
+        )
+        syncScope.launch {
+            handleWriteResult(
+                rtdbClient.patchRidePaymentMethod(
+                    rideId = rideId,
+                    paymentMethod = paymentMethod,
+                    updatedAt = now
+                )
+            )
+        }
     }
 
     override suspend fun requestWithdrawal(

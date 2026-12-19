@@ -1,14 +1,17 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,6 +48,7 @@ import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.SportsMotorsports
 import androidx.compose.material.icons.rounded.Star
@@ -146,6 +151,7 @@ fun RiderDashboardScreen(
     onSwapLocations: () -> Unit,
     onSelectVehicle: (VehicleType) -> Unit,
     onSelectPayment: (PaymentMethod) -> Unit,
+    onUpdateRidePaymentMethod: (String, PaymentMethod) -> Unit = { _, _ -> },
     onBookRide: () -> Unit,
     onSubmitUtr: (String, String) -> String? = { _, _ -> null },
     onMatchDemoCaptain: (String) -> Unit,
@@ -381,6 +387,7 @@ fun RiderDashboardScreen(
                             ride = ride,
                             adminUpiId = adminUpiId,
                             merchantName = merchantName,
+                            onSelectPayment = { method -> onUpdateRidePaymentMethod(ride.id, method) },
                             onSubmitUtr = { utr -> onSubmitUtr(ride.id, utr) },
                             onMatchNow = { onMatchDemoCaptain(ride.id) },
                             onCancel = { showCancelConfirm = true }
@@ -396,7 +403,7 @@ fun RiderDashboardScreen(
                             onCallCaptain = {
                                 onCallCaptain(
                                     ride.captainName ?: "Captain",
-                                    ride.captainPhone ?: "9876543210"
+                                    ride.captainPhone.orEmpty()
                                 )
                             },
                             onCancel = { showCancelConfirm = true },
@@ -782,62 +789,51 @@ private fun BookingFormContent(
         }
 
         // Payment Method Selector (Cash or UPI)
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            PaymentMethod.entries.forEach { method ->
-                val selected = draft.paymentMethod == method
+            Text(
+                text = "Payment Method",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = BrandBlack
+            )
+            PaymentMethodToggleRow(
+                selectedMethod = draft.paymentMethod,
+                onSelect = onSelectPayment,
+                testTagPrefix = "payment"
+            )
+            if (draft.paymentMethod == PaymentMethod.CASH) {
+                CashPaymentInfoBanner(fareAmount = selectedFare)
+            } else {
                 Surface(
-                    onClick = { onSelectPayment(method) },
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (selected) BrandBlack else SurfaceCard,
+                    shape = RoundedCornerShape(14.dp),
+                    color = BrandYellowSoft,
                     modifier = Modifier
-                        .weight(1f)
-                        .border(
-                            width = if (selected) 0.dp else 1.dp,
-                            color = OutlineLight,
-                            shape = RoundedCornerShape(16.dp)
-                        )
-                        .testTag("payment_${method.name.lowercase()}_chip")
+                        .fillMaxWidth()
+                        .border(1.dp, BrandYellow, RoundedCornerShape(14.dp))
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 13.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = if (method == PaymentMethod.CASH) {
-                                Icons.Rounded.Payments
-                            } else {
-                                Icons.Rounded.AccountBalanceWallet
-                            },
-                            contentDescription = method.label,
-                            tint = if (selected) BrandYellow else BrandBlack,
+                            imageVector = Icons.Rounded.QrCode2,
+                            contentDescription = "UPI payment selected",
+                            tint = BrandBlack,
                             modifier = Modifier.size(18.dp)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = method.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (selected) Color.White else BrandBlack
+                            text = "UPI selected · Scan QR & pay ₹$selectedFare after tapping Book Ride",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = BrandBlack
                         )
                     }
                 }
             }
-        }
-
-        // Dynamic UPI QR Payment Preview when UPI is selected
-        if (draft.paymentMethod == PaymentMethod.UPI) {
-            RiderUpiQrPaymentCard(
-                fareAmount = selectedFare,
-                adminUpiId = adminUpiId,
-                merchantName = merchantName,
-                isPaymentVerified = false,
-                showUtrInput = false
-            )
         }
 
         // Primary Book Ride CTA
@@ -962,14 +958,110 @@ private fun VehicleOptionCard(
 }
 
 @Composable
+private fun PaymentMethodToggleRow(
+    selectedMethod: PaymentMethod,
+    onSelect: (PaymentMethod) -> Unit,
+    testTagPrefix: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        PaymentMethod.entries.forEach { method ->
+            val selected = selectedMethod == method
+            val isCash = method == PaymentMethod.CASH
+            Surface(
+                onClick = { onSelect(method) },
+                shape = RoundedCornerShape(16.dp),
+                color = if (selected) BrandBlack else SurfaceCard,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 52.dp)
+                    .border(
+                        width = if (selected) 2.dp else 1.dp,
+                        color = if (selected) BrandYellow else OutlineLight,
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    .testTag("${testTagPrefix}_${method.name.lowercase()}_chip")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = if (isCash) {
+                            Icons.Rounded.Payments
+                        } else {
+                            Icons.Rounded.QrCode2
+                        },
+                        contentDescription = if (isCash) "Select Cash payment" else "Select UPI payment",
+                        tint = if (selected) BrandYellow else BrandBlack,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = method.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (selected) Color.White else BrandBlack
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CashPaymentInfoBanner(
+    fareAmount: Int,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = StatusGreenSoft,
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.dp, StatusGreen.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .testTag("searching_cash_info_card")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Payments,
+                contentDescription = "Cash payment",
+                tint = StatusGreen,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = "Pay ₹$fareAmount in Cash to Captain after ride",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Bold,
+                color = BrandBlack
+            )
+        }
+    }
+}
+
+@Composable
 private fun SearchingCaptainCard(
     ride: RideEntity,
     adminUpiId: String,
     merchantName: String,
+    onSelectPayment: (PaymentMethod) -> Unit,
     onSubmitUtr: (String) -> String?,
     onMatchNow: () -> Unit,
     onCancel: () -> Unit
 ) {
+    var selectedPayment by remember(ride.id) { mutableStateOf(ride.payment()) }
+    // Keep UPI QR, UPI ID, and UTR box hidden initially when searching begins
+    var showUpiPanel by remember(ride.id) { mutableStateOf(false) }
+
     val pulse = rememberInfiniteTransition(label = "searching_badge")
     val scale by pulse.animateFloat(
         initialValue = 0.92f,
@@ -1049,7 +1141,7 @@ private fun SearchingCaptainCard(
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            text = "${ride.vehicle().displayName} · ${ride.payment().label}",
+                            text = "${ride.vehicle().displayName} · ${selectedPayment.label}",
                             style = MaterialTheme.typography.titleSmall,
                             color = BrandBlack
                         )
@@ -1061,17 +1153,90 @@ private fun SearchingCaptainCard(
                     )
                 }
 
-                // Live Dynamic UPI QR Payment Card (if ride uses UPI)
-                if (ride.payment() == PaymentMethod.UPI) {
-                    RiderUpiQrPaymentCard(
-                        fareAmount = ride.fareAmount,
-                        adminUpiId = adminUpiId,
-                        merchantName = merchantName,
-                        isPaymentVerified = ride.isPaymentVerified(),
-                        existingUtr = ride.upiUtrNumber,
-                        showUtrInput = true,
-                        onSubmitUtr = onSubmitUtr
+                // Clear Payment Method Selection Section (Cash vs UPI)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Payment Method",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = BrandBlack
                     )
+
+                    PaymentMethodToggleRow(
+                        selectedMethod = selectedPayment,
+                        onSelect = { method ->
+                            selectedPayment = method
+                            showUpiPanel = (method == PaymentMethod.UPI)
+                            onSelectPayment(method)
+                        },
+                        testTagPrefix = "searching_payment"
+                    )
+
+                    // Cash selected (default): clean message only, no QR code or UTR box
+                    AnimatedVisibility(
+                        visible = selectedPayment == PaymentMethod.CASH,
+                        enter = fadeIn(tween(180)) + expandVertically(),
+                        exit = fadeOut(tween(120)) + shrinkVertically()
+                    ) {
+                        CashPaymentInfoBanner(fareAmount = ride.fareAmount)
+                    }
+
+                    // If ride was booked with UPI, keep QR collapsed until user explicitly taps UPI
+                    AnimatedVisibility(
+                        visible = selectedPayment == PaymentMethod.UPI && !showUpiPanel,
+                        enter = fadeIn(tween(180)) + expandVertically(),
+                        exit = fadeOut(tween(120)) + shrinkVertically()
+                    ) {
+                        Surface(
+                            onClick = { showUpiPanel = true },
+                            shape = RoundedCornerShape(14.dp),
+                            color = BrandYellowSoft,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .border(1.dp, BrandYellow, RoundedCornerShape(14.dp))
+                                .testTag("searching_upi_reveal_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.QrCode2,
+                                    contentDescription = "Show UPI QR payment card",
+                                    tint = BrandBlack,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "Tap here or \"UPI\" above to view QR & pay ₹${ride.fareAmount}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = BrandBlack
+                                )
+                            }
+                        }
+                    }
+
+                    // Conditional UPI panel: ONLY revealed after user taps/selects UPI
+                    AnimatedVisibility(
+                        visible = selectedPayment == PaymentMethod.UPI && showUpiPanel,
+                        enter = fadeIn(tween(220)) + expandVertically(),
+                        exit = fadeOut(tween(140)) + shrinkVertically()
+                    ) {
+                        RiderUpiQrPaymentCard(
+                            fareAmount = ride.fareAmount,
+                            adminUpiId = adminUpiId,
+                            merchantName = merchantName,
+                            isPaymentVerified = ride.isPaymentPaid(),
+                            existingUtr = ride.upiUtrNumber,
+                            showUtrInput = true,
+                            onSubmitUtr = onSubmitUtr
+                        )
+                    }
                 }
 
                 Button(

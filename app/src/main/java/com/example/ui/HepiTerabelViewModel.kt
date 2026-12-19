@@ -96,7 +96,7 @@ data class BookingDraft(
     val dropoffText: String = DEFAULT_LANDMARKS[2].name,
     val activeField: LocationField = LocationField.DROPOFF,
     val selectedVehicle: VehicleType = VehicleType.BIKE,
-    val paymentMethod: PaymentMethod = PaymentMethod.UPI,
+    val paymentMethod: PaymentMethod = PaymentMethod.CASH,
     val customPickupLandmark: Landmark? = null,
     val customDropoffLandmark: Landmark? = null
 ) {
@@ -1140,6 +1140,17 @@ class HepiTerabelViewModel(
         }
     }
 
+    fun updateRidePaymentMethod(rideId: String, method: PaymentMethod) {
+        _bookingDraft.update { it.copy(paymentMethod = method) }
+        val user = _currentUser.value
+        viewModelScope.launch {
+            if (user != null) {
+                repository.updatePaymentPreference(user.phone, method)
+            }
+            repository.updateRidePaymentMethod(rideId, method)
+        }
+    }
+
     fun bookRide() {
         val user = _currentUser.value ?: return
         val draft = _bookingDraft.value
@@ -1265,7 +1276,9 @@ class HepiTerabelViewModel(
     }
 
     fun notifyPhoneAction(contactName: String, phone: String) {
-        emitMessage("Calling $contactName (+91 $phone)…")
+        if (phone.filter { it.isDigit() }.length < 7) {
+            emitMessage("Phone number not available")
+        }
     }
 
     private fun emitMessage(text: String) {
