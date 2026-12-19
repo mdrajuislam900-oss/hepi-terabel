@@ -32,12 +32,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.SportsMotorsports
@@ -47,6 +52,8 @@ import androidx.compose.material.icons.rounded.TripOrigin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -68,6 +75,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -97,12 +105,17 @@ import com.example.ui.theme.BrandYellow
 import com.example.ui.theme.BrandYellowDeep
 import com.example.ui.theme.BrandYellowSoft
 import com.example.ui.theme.OutlineLight
+import com.example.ui.theme.StatusAmber
+import com.example.ui.theme.StatusAmberSoft
 import com.example.ui.theme.StatusGreen
 import com.example.ui.theme.StatusGreenSoft
 import com.example.ui.theme.StatusRed
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfacePage
 import com.example.ui.theme.SurfaceVariantLight
+import com.example.util.getBestLastKnownLocation
+import com.example.util.hasLocationPermission
+import com.example.util.openGoogleMapsNavigation
 import java.util.Locale
 
 @Composable
@@ -110,14 +123,22 @@ fun RiderDashboardScreen(
     bookingDraft: BookingDraft,
     fareRates: Map<VehicleType, FareRate>,
     activeRide: RideEntity?,
+    adminUpiId: String = "",
+    merchantName: String = "Hepi Terabel",
+    placeSuggestions: List<Landmark> = emptyList(),
+    isSearchingPlaces: Boolean = false,
+    isFetchingGps: Boolean = false,
     onPickupChange: (String) -> Unit,
     onDropoffChange: (String) -> Unit,
     onActiveFieldChange: (LocationField) -> Unit,
     onPickLandmark: (Landmark) -> Unit,
+    onUseGpsLocation: (Double, Double) -> Unit = { _, _ -> },
+    onLocationMessage: (String) -> Unit = {},
     onSwapLocations: () -> Unit,
     onSelectVehicle: (VehicleType) -> Unit,
     onSelectPayment: (PaymentMethod) -> Unit,
     onBookRide: () -> Unit,
+    onSubmitUtr: (String, String) -> String? = { _, _ -> null },
     onMatchDemoCaptain: (String) -> Unit,
     onSwitchToCaptain: () -> Unit,
     onCancelRide: (String) -> Unit,
@@ -125,7 +146,43 @@ fun RiderDashboardScreen(
     onCallCaptain: (String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var showCancelConfirm by remember { mutableStateOf(false) }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val granted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            val loc = getBestLastKnownLocation(context)
+            if (loc != null) {
+                onUseGpsLocation(loc.latitude, loc.longitude)
+            } else {
+                onLocationMessage("GPS fix unavailable yet. Turn on Location and try again.")
+            }
+        } else {
+            onLocationMessage("Location permission denied. You can search any place manually.")
+        }
+    }
+
+    val handleUseGpsClick: () -> Unit = {
+        if (hasLocationPermission(context)) {
+            val loc = getBestLastKnownLocation(context)
+            if (loc != null) {
+                onUseGpsLocation(loc.latitude, loc.longitude)
+            } else {
+                onLocationMessage("GPS fix unavailable yet. Turn on Location and try again.")
+            }
+        } else {
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
 
     val mapPickup = if (activeRide != null) {
         Landmark(
@@ -254,10 +311,16 @@ fun RiderDashboardScreen(
                     null -> BookingFormContent(
                         draft = bookingDraft,
                         fareRates = fareRates,
+                        adminUpiId = adminUpiId,
+                        merchantName = merchantName,
+                        placeSuggestions = placeSuggestions,
+                        isSearchingPlaces = isSearchingPlaces,
+                        isFetchingGps = isFetchingGps,
                         onPickupChange = onPickupChange,
                         onDropoffChange = onDropoffChange,
                         onActiveFieldChange = onActiveFieldChange,
                         onPickLandmark = onPickLandmark,
+                        onUseGpsClick = handleUseGpsClick,
                         onSwapLocations = onSwapLocations,
                         onSelectVehicle = onSelectVehicle,
                         onSelectPayment = onSelectPayment,
@@ -267,6 +330,9 @@ fun RiderDashboardScreen(
                     RideStatus.SEARCHING -> activeRide?.let { ride ->
                         SearchingCaptainCard(
                             ride = ride,
+                            adminUpiId = adminUpiId,
+                            merchantName = merchantName,
+                            onSubmitUtr = { utr -> onSubmitUtr(ride.id, utr) },
                             onMatchNow = { onMatchDemoCaptain(ride.id) },
                             onSwitchToCaptain = onSwitchToCaptain,
                             onCancel = { showCancelConfirm = true }
@@ -276,6 +342,9 @@ fun RiderDashboardScreen(
                     RideStatus.ACCEPTED, RideStatus.IN_PROGRESS -> activeRide?.let { ride ->
                         ConfirmedRideCard(
                             ride = ride,
+                            adminUpiId = adminUpiId,
+                            merchantName = merchantName,
+                            onSubmitUtr = { utr -> onSubmitUtr(ride.id, utr) },
                             onCallCaptain = {
                                 onCallCaptain(
                                     ride.captainName ?: "Captain",
@@ -290,10 +359,16 @@ fun RiderDashboardScreen(
                     else -> BookingFormContent(
                         draft = bookingDraft,
                         fareRates = fareRates,
+                        adminUpiId = adminUpiId,
+                        merchantName = merchantName,
+                        placeSuggestions = placeSuggestions,
+                        isSearchingPlaces = isSearchingPlaces,
+                        isFetchingGps = isFetchingGps,
                         onPickupChange = onPickupChange,
                         onDropoffChange = onDropoffChange,
                         onActiveFieldChange = onActiveFieldChange,
                         onPickLandmark = onPickLandmark,
+                        onUseGpsClick = handleUseGpsClick,
                         onSwapLocations = onSwapLocations,
                         onSelectVehicle = onSelectVehicle,
                         onSelectPayment = onSelectPayment,
@@ -350,10 +425,16 @@ fun RiderDashboardScreen(
 private fun BookingFormContent(
     draft: BookingDraft,
     fareRates: Map<VehicleType, FareRate>,
+    adminUpiId: String,
+    merchantName: String,
+    placeSuggestions: List<Landmark>,
+    isSearchingPlaces: Boolean,
+    isFetchingGps: Boolean,
     onPickupChange: (String) -> Unit,
     onDropoffChange: (String) -> Unit,
     onActiveFieldChange: (LocationField) -> Unit,
     onPickLandmark: (Landmark) -> Unit,
+    onUseGpsClick: () -> Unit,
     onSwapLocations: () -> Unit,
     onSelectVehicle: (VehicleType) -> Unit,
     onSelectPayment: (PaymentMethod) -> Unit,
@@ -457,6 +538,126 @@ private fun BookingFormContent(
                             tint = BrandBlack,
                             modifier = Modifier.size(22.dp)
                         )
+                    }
+                }
+
+                // Use My Current GPS Location Button
+                Surface(
+                    onClick = { if (!isFetchingGps) onUseGpsClick() },
+                    shape = RoundedCornerShape(14.dp),
+                    color = BrandYellowSoft,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .border(1.dp, BrandYellowDeep, RoundedCornerShape(14.dp))
+                        .testTag("use_gps_location_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        if (isFetchingGps) {
+                            CircularProgressIndicator(
+                                color = BrandBlack,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.MyLocation,
+                                contentDescription = "Use current GPS location",
+                                tint = BrandBlack,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isFetchingGps) "Getting GPS location…" else "Use My Current GPS Location",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = BrandBlack
+                        )
+                    }
+                }
+
+                // Nominatim OpenStreetMap Place Search Suggestions Dropdown
+                if (isSearchingPlaces || placeSuggestions.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = SurfaceCard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, OutlineLight, RoundedCornerShape(14.dp))
+                            .testTag("place_suggestions_list")
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(SurfaceVariantLight.copy(alpha = 0.6f))
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (draft.activeField == LocationField.PICKUP) {
+                                        "Suggestions for Pickup"
+                                    } else {
+                                        "Suggestions for Drop-off"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = BrandMuted
+                                )
+                                if (isSearchingPlaces) {
+                                    CircularProgressIndicator(
+                                        color = BrandBlack,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                            placeSuggestions.forEachIndexed { idx, lm ->
+                                if (idx > 0) HorizontalDivider(color = OutlineLight)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onPickLandmark(lm) }
+                                        .padding(horizontal = 12.dp, vertical = 12.dp)
+                                        .testTag("place_suggestion_$idx"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LocationOn,
+                                        contentDescription = null,
+                                        tint = BrandYellowDeep,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = lm.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = BrandBlack,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (lm.area.isNotBlank()) {
+                                            Text(
+                                                text = lm.area,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = BrandMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -578,6 +779,17 @@ private fun BookingFormContent(
                     }
                 }
             }
+        }
+
+        // Dynamic UPI QR Payment Preview when UPI is selected
+        if (draft.paymentMethod == PaymentMethod.UPI) {
+            RiderUpiQrPaymentCard(
+                fareAmount = selectedFare,
+                adminUpiId = adminUpiId,
+                merchantName = merchantName,
+                isPaymentVerified = false,
+                showUtrInput = false
+            )
         }
 
         // Primary Book Ride CTA
@@ -704,6 +916,9 @@ private fun VehicleOptionCard(
 @Composable
 private fun SearchingCaptainCard(
     ride: RideEntity,
+    adminUpiId: String,
+    merchantName: String,
+    onSubmitUtr: (String) -> String?,
     onMatchNow: () -> Unit,
     onSwitchToCaptain: () -> Unit,
     onCancel: () -> Unit
@@ -799,6 +1014,19 @@ private fun SearchingCaptainCard(
                     )
                 }
 
+                // Live Dynamic UPI QR Payment Card (if ride uses UPI)
+                if (ride.payment() == PaymentMethod.UPI) {
+                    RiderUpiQrPaymentCard(
+                        fareAmount = ride.fareAmount,
+                        adminUpiId = adminUpiId,
+                        merchantName = merchantName,
+                        isPaymentVerified = ride.isPaymentVerified(),
+                        existingUtr = ride.upiUtrNumber,
+                        showUtrInput = true,
+                        onSubmitUtr = onSubmitUtr
+                    )
+                }
+
                 // Helpful Cross-Role & Demo Buttons
                 Button(
                     onClick = onMatchNow,
@@ -865,6 +1093,9 @@ private fun SearchingCaptainCard(
 @Composable
 private fun ConfirmedRideCard(
     ride: RideEntity,
+    adminUpiId: String,
+    merchantName: String,
+    onSubmitUtr: (String) -> String?,
     onCallCaptain: () -> Unit,
     onCancel: () -> Unit,
     onComplete: () -> Unit
@@ -1043,6 +1274,83 @@ private fun ConfirmedRideCard(
                     )
                 }
 
+                // Live Payment Card: Dynamic UPI QR for UPI, or clear status banner for Cash
+                if (ride.payment() == PaymentMethod.UPI) {
+                    RiderUpiQrPaymentCard(
+                        fareAmount = ride.fareAmount,
+                        adminUpiId = adminUpiId,
+                        merchantName = merchantName,
+                        isPaymentVerified = ride.isPaymentPaid(),
+                        existingUtr = ride.upiUtrNumber,
+                        showUtrInput = true,
+                        onSubmitUtr = onSubmitUtr
+                    )
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (ride.isPaymentPaid()) StatusGreenSoft else StatusAmberSoft,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("rider_cash_payment_status_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = if (ride.isPaymentPaid()) StatusGreen else StatusAmber,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (ride.isPaymentPaid()) {
+                                    "Payment Successful ✓"
+                                } else {
+                                    "Cash ₹${ride.fareAmount} · Payment Pending Confirmation"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (ride.isPaymentPaid()) StatusGreen else StatusAmber
+                            )
+                        }
+                    }
+                }
+
+                // View Route in Google Maps Button
+                val rideContext = LocalContext.current
+                OutlinedButton(
+                    onClick = {
+                        openGoogleMapsNavigation(
+                            context = rideContext,
+                            destLat = ride.dropoffLat,
+                            destLng = ride.dropoffLng,
+                            originLat = ride.pickupLat,
+                            originLng = ride.pickupLng
+                        )
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("rider_view_route_maps_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Directions,
+                        contentDescription = "View route in Google Maps",
+                        tint = BrandBlack,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "View Route in Google Maps",
+                        color = BrandBlack,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1064,10 +1372,13 @@ private fun ConfirmedRideCard(
 
                     Button(
                         onClick = onComplete,
+                        enabled = ride.isPaymentPaid(),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = BrandBlack,
-                            contentColor = BrandYellow
+                            contentColor = BrandYellow,
+                            disabledContainerColor = SurfaceVariantLight,
+                            disabledContentColor = BrandMuted
                         ),
                         modifier = Modifier
                             .weight(1.3f)
@@ -1075,7 +1386,11 @@ private fun ConfirmedRideCard(
                             .testTag("mark_ride_completed_button")
                     ) {
                         Text(
-                            text = stringResource(R.string.btn_mark_completed),
+                            text = if (ride.isPaymentPaid()) {
+                                stringResource(R.string.btn_mark_completed)
+                            } else {
+                                "Awaiting Confirmation"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             maxLines = 1
                         )

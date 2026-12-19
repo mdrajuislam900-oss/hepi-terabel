@@ -7,18 +7,30 @@ import com.example.data.local.CaptainKycEntity
 import com.example.data.local.CaptainSessionEntity
 import com.example.data.local.RideEntity
 import com.example.data.local.UserEntity
+import com.example.data.local.WithdrawalEntity
+import com.example.data.model.CaptainWalletBreakdown
+import com.example.data.model.DEFAULT_ADMIN_UPI_ID
+import com.example.data.model.DEFAULT_COMMISSION_PERCENT
 import com.example.data.model.DEFAULT_FARE_RATES
 import com.example.data.model.DEFAULT_LANDMARKS
+import com.example.data.model.DEFAULT_MERCHANT_NAME
 import com.example.data.model.FareRate
 import com.example.data.model.Landmark
 import com.example.data.model.PaymentMethod
+import com.example.data.model.RideCommissionBreakdown
 import com.example.data.model.RideStatus
 import com.example.data.model.UserRole
 import com.example.data.model.VehicleType
+import com.example.data.model.calculateRideCommission
 import com.example.data.model.computeDistanceKm
+import com.example.data.model.formatPercent
+import com.example.data.model.formatRupee
 import com.example.data.model.resolveLandmark
+import com.example.data.model.roundToTwoDecimals
 import com.example.data.remote.CloudSyncState
+import com.example.data.remote.NominatimGeocodingClient
 import com.example.data.repository.RideRepository
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,6 +74,11 @@ enum class AdminRideFilter(val label: String) {
     CANCELLED("Cancelled")
 }
 
+enum class AdminCaptainsSubTab(val label: String) {
+    CAPTAINS("Captains"),
+    WITHDRAWALS("Withdrawals")
+}
+
 enum class LocationField {
     PICKUP,
     DROPOFF
@@ -78,13 +95,15 @@ data class BookingDraft(
     val dropoffText: String = DEFAULT_LANDMARKS[2].name,
     val activeField: LocationField = LocationField.DROPOFF,
     val selectedVehicle: VehicleType = VehicleType.BIKE,
-    val paymentMethod: PaymentMethod = PaymentMethod.UPI
+    val paymentMethod: PaymentMethod = PaymentMethod.UPI,
+    val customPickupLandmark: Landmark? = null,
+    val customDropoffLandmark: Landmark? = null
 ) {
     val pickupLandmark: Landmark
-        get() = resolveLandmark(pickupText, fallbackIndex = 0)
+        get() = customPickupLandmark ?: resolveLandmark(pickupText, fallbackIndex = 0)
 
     val dropoffLandmark: Landmark
-        get() = resolveLandmark(dropoffText, fallbackIndex = 2)
+        get() = customDropoffLandmark ?: resolveLandmark(dropoffText, fallbackIndex = 2)
 
     val distanceKm: Double
         get() = computeDistanceKm(pickupLandmark, dropoffLandmark)
@@ -114,7 +133,11 @@ data class AdminOverviewStats(
     val activeOrSearchingRides: Int = 0,
     val totalCaptains: Int = 0,
     val totalRiders: Int = 0,
-    val totalPlatformRevenue: Int = 0
+    val totalPlatformRevenue: Int = 0,
+    val totalCashCollected: Double = 0.0,
+    val totalUpiCollected: Double = 0.0,
+    val totalCommissionEarned: Double = 0.0,
+    val pendingWithdrawalsCount: Int = 0
 )
 
 data class MainUiState(
@@ -122,14 +145,19 @@ data class MainUiState(
     val currentUser: UserEntity? = null,
     val currentTab: MainTab = MainTab.HOME,
     val adminTab: AdminTab = AdminTab.OVERVIEW,
+    val adminCaptainsSubTab: AdminCaptainsSubTab = AdminCaptainsSubTab.CAPTAINS,
     val loginDraft: LoginDraft = LoginDraft(),
     val bookingDraft: BookingDraft = BookingDraft(),
     val fareRates: Map<VehicleType, FareRate> = DEFAULT_FARE_RATES,
+    val commissionPercent: Double = DEFAULT_COMMISSION_PERCENT,
+    val adminUpiId: String = DEFAULT_ADMIN_UPI_ID,
+    val merchantName: String = DEFAULT_MERCHANT_NAME,
     val activeRide: RideEntity? = null,
     val searchingRides: List<RideEntity> = emptyList(),
     val allRides: List<RideEntity> = emptyList(),
     val allUsers: List<UserEntity> = emptyList(),
     val allKycs: Map<String, CaptainKycEntity> = emptyMap(),
+    val allWithdrawals: List<WithdrawalEntity> = emptyList(),
     val rideFilter: RideFilter = RideFilter.ALL,
     val adminRideSearchQuery: String = "",
     val adminRideFilter: AdminRideFilter = AdminRideFilter.ALL,
@@ -140,10 +168,87 @@ data class MainUiState(
     val captainOtpInput: String = "",
     val captainOtpError: String? = null,
     val selectedReceiptRide: RideEntity? = null,
-    val cloudSyncState: CloudSyncState = CloudSyncState()
+    val cloudSyncState: CloudSyncState = CloudSyncState(),
+    val placeSuggestions: List<Landmark> = emptyList(),
+    val isSearchingPlaces: Boolean = false,
+    val isFetchingGps: Boolean = false
 ) {
     val currentCaptainKyc: CaptainKycEntity?
         get() = currentUser?.phone?.let { allKycs[it] }
+
+    val currentCaptainWallet: CaptainWalletBreakdown
+        get() = computeCaptainWalletBreakdown(
+            captainPhone = currentUser?.phone.orEmpty(),
+            allRides = allRides,
+            withdrawals = allWithdrawals,
+            fallbackCommissionPercent = commissionPercent
+        )
+}
+
+fun effectiveRideCommission(
+    ride: RideEntity,
+    fallbackCommissionPercent: Double
+): RideCommissionBreakdown {
+    return if (ride.commissionAmount > 0.0 || ride.netEarning > 0.0) {
+        RideCommissionBreakdown(
+            commissionPercent = if (ride.commissionPercentApplied > 0.0) ride.commissionPercentApplied else fallbackCommissionPercent,
+            commissionAmount = roundToTwoDecimals(ride.commissionAmount),
+            netEarning = roundToTwoDecimals(ride.netEarning)
+        )
+    } else {
+        calculateRideCommission(ride.fareAmount, fallbackCommissionPercent)
+    }
+}
+
+fun computeCaptainWalletBreakdown(
+    captainPhone: String,
+    allRides: List<RideEntity>,
+    withdrawals: List<WithdrawalEntity>,
+    fallbackCommissionPercent: Double
+): CaptainWalletBreakdown {
+    if (captainPhone.isBlank()) return CaptainWalletBreakdown(captainPhone = "")
+    val completed = allRides.filter {
+        it.rideStatus() == RideStatus.COMPLETED && it.isPaymentPaid() && it.captainPhone == captainPhone
+    }
+    var cashCount = 0
+    var cashCollected = 0.0
+    var cashComm = 0.0
+    var upiCount = 0
+    var upiCollected = 0.0
+    var upiComm = 0.0
+
+    completed.forEach { ride ->
+        val comm = effectiveRideCommission(ride, fallbackCommissionPercent)
+        if (ride.payment() == PaymentMethod.CASH) {
+            cashCount++
+            cashCollected += ride.fareAmount
+            cashComm += comm.commissionAmount
+        } else {
+            upiCount++
+            upiCollected += ride.fareAmount
+            upiComm += comm.commissionAmount
+        }
+    }
+
+    val captainWithdrawals = withdrawals.filter { it.captainPhone == captainPhone }
+    val paidTotal = captainWithdrawals
+        .filter { it.status == WithdrawalEntity.STATUS_PAID }
+        .sumOf { it.amount }
+    val pendingTotal = captainWithdrawals
+        .filter { it.status == WithdrawalEntity.STATUS_PENDING }
+        .sumOf { it.amount }
+
+    return CaptainWalletBreakdown(
+        captainPhone = captainPhone,
+        cashRideCount = cashCount,
+        cashCollected = roundToTwoDecimals(cashCollected),
+        cashCommission = roundToTwoDecimals(cashComm),
+        upiRideCount = upiCount,
+        upiCollected = roundToTwoDecimals(upiCollected),
+        upiCommission = roundToTwoDecimals(upiComm),
+        alreadyWithdrawnPaid = roundToTwoDecimals(paidTotal),
+        pendingWithdrawalAmount = roundToTwoDecimals(pendingTotal)
+    )
 }
 
 class HepiTerabelViewModel(
@@ -156,6 +261,7 @@ class HepiTerabelViewModel(
 
     private val _currentTab = MutableStateFlow(MainTab.HOME)
     private val _adminTab = MutableStateFlow(AdminTab.OVERVIEW)
+    private val _adminCaptainsSubTab = MutableStateFlow(AdminCaptainsSubTab.CAPTAINS)
     private val _loginDraft = MutableStateFlow(LoginDraft())
     private val _bookingDraft = MutableStateFlow(BookingDraft())
     private val _rideFilter = MutableStateFlow(RideFilter.ALL)
@@ -166,6 +272,12 @@ class HepiTerabelViewModel(
     private val _captainOtpError = MutableStateFlow<String?>(null)
     private val _selectedReceiptRide = MutableStateFlow<RideEntity?>(null)
     private val _nowMillis = MutableStateFlow(System.currentTimeMillis())
+
+    private val geocodingClient = NominatimGeocodingClient()
+    private val _placeSuggestions = MutableStateFlow<List<Landmark>>(emptyList())
+    private val _isSearchingPlaces = MutableStateFlow(false)
+    private val _isFetchingGps = MutableStateFlow(false)
+    private var placeSearchJob: Job? = null
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages = _messages.asSharedFlow()
@@ -250,9 +362,35 @@ class HepiTerabelViewModel(
 
     private val kycFlow = combine(
         repository.allKycs,
-        _adminKycFilter
-    ) { kycs, kycFilter ->
-        kycs.associateBy { it.phone } to kycFilter
+        _adminKycFilter,
+        repository.platformSettings,
+        repository.allWithdrawals,
+        _adminCaptainsSubTab
+    ) { kycs, kycFilter, settings, withdrawals, captainsSubTab ->
+        FinanceAndKycSlice(
+            kycs = kycs.associateBy { it.phone },
+            kycFilter = kycFilter,
+            commissionPercent = settings?.commissionPercent ?: DEFAULT_COMMISSION_PERCENT,
+            adminUpiId = settings?.adminUpiId ?: DEFAULT_ADMIN_UPI_ID,
+            merchantName = settings?.merchantName?.ifBlank { DEFAULT_MERCHANT_NAME } ?: DEFAULT_MERCHANT_NAME,
+            withdrawals = withdrawals,
+            adminCaptainsSubTab = captainsSubTab
+        )
+    }
+
+    private val locationSearchFlow = combine(
+        _placeSuggestions,
+        _isSearchingPlaces,
+        _isFetchingGps
+    ) { suggestions, searching, fetchingGps ->
+        LocationSearchSlice(suggestions, searching, fetchingGps)
+    }
+
+    private val financeAndLocationFlow = combine(
+        kycFlow,
+        locationSearchFlow
+    ) { finance, location ->
+        finance to location
     }
 
     val uiState: StateFlow<MainUiState> = combine(
@@ -260,8 +398,8 @@ class HepiTerabelViewModel(
         ridesDataFlow,
         adminDataFlow,
         extrasFlow,
-        kycFlow
-    ) { primary, rides, admin, extras, (kycMap, kycFilter) ->
+        financeAndLocationFlow
+    ) { primary, rides, admin, extras, (finance, location) ->
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(rides.nowMs))
         val completedToday = rides.allRides.filter { ride ->
             ride.rideStatus() == RideStatus.COMPLETED &&
@@ -288,9 +426,22 @@ class HepiTerabelViewModel(
             val s = it.rideStatus()
             s == RideStatus.SEARCHING || s == RideStatus.ACCEPTED || s == RideStatus.IN_PROGRESS
         }
-        val totalPlatformRevenue = rides.allRides
-            .filter { it.rideStatus() == RideStatus.COMPLETED }
-            .sumOf { it.fareAmount }
+        val allCompleted = rides.allRides.filter {
+            it.rideStatus() == RideStatus.COMPLETED && it.isPaymentPaid()
+        }
+        val totalPlatformRevenue = allCompleted.sumOf { it.fareAmount }
+        val totalCashCollected = allCompleted
+            .filter { it.payment() == PaymentMethod.CASH }
+            .sumOf { it.fareAmount.toDouble() }
+        val totalUpiCollected = allCompleted
+            .filter { it.payment() == PaymentMethod.UPI }
+            .sumOf { it.fareAmount.toDouble() }
+        val totalCommissionEarned = allCompleted.sumOf {
+            effectiveRideCommission(it, finance.commissionPercent).commissionAmount
+        }
+        val pendingWithdrawals = finance.withdrawals.count {
+            it.status == WithdrawalEntity.STATUS_PENDING
+        }
         val totalCaptains = admin.allUsers.count { it.userRole() == UserRole.CAPTAIN }
         val totalRiders = admin.allUsers.count { it.userRole() == UserRole.RIDER }
 
@@ -299,18 +450,23 @@ class HepiTerabelViewModel(
             currentUser = primary.currentUser,
             currentTab = primary.currentTab,
             adminTab = admin.adminTab,
+            adminCaptainsSubTab = finance.adminCaptainsSubTab,
             loginDraft = primary.loginDraft,
             bookingDraft = primary.bookingDraft,
             fareRates = admin.fareRates,
+            commissionPercent = finance.commissionPercent,
+            adminUpiId = finance.adminUpiId,
+            merchantName = finance.merchantName,
             activeRide = rides.activeRide,
             searchingRides = rides.searchingRides,
             allRides = rides.allRides,
             allUsers = admin.allUsers,
-            allKycs = kycMap,
+            allKycs = finance.kycs,
+            allWithdrawals = finance.withdrawals,
             rideFilter = extras.rideFilter,
             adminRideSearchQuery = admin.searchQuery,
             adminRideFilter = admin.rideFilter,
-            adminKycFilter = kycFilter,
+            adminKycFilter = finance.kycFilter,
             captainSession = rides.captainSession,
             captainStats = CaptainDashboardStats(
                 totalEarningsToday = earningsToday,
@@ -322,12 +478,19 @@ class HepiTerabelViewModel(
                 activeOrSearchingRides = activeOrSearching,
                 totalCaptains = totalCaptains,
                 totalRiders = totalRiders,
-                totalPlatformRevenue = totalPlatformRevenue
+                totalPlatformRevenue = totalPlatformRevenue,
+                totalCashCollected = roundToTwoDecimals(totalCashCollected),
+                totalUpiCollected = roundToTwoDecimals(totalUpiCollected),
+                totalCommissionEarned = roundToTwoDecimals(totalCommissionEarned),
+                pendingWithdrawalsCount = pendingWithdrawals
             ),
             captainOtpInput = extras.captainOtpInput,
             captainOtpError = extras.captainOtpError,
             selectedReceiptRide = extras.selectedReceiptRide,
-            cloudSyncState = extras.cloudSyncState
+            cloudSyncState = extras.cloudSyncState,
+            placeSuggestions = location.suggestions,
+            isSearchingPlaces = location.isSearchingPlaces,
+            isFetchingGps = location.isFetchingGps
         )
     }.stateIn(
         scope = viewModelScope,
@@ -342,6 +505,15 @@ class HepiTerabelViewModel(
 
     fun selectAdminTab(tab: AdminTab) {
         _adminTab.value = tab
+    }
+
+    fun selectAdminCaptainsSubTab(subTab: AdminCaptainsSubTab) {
+        _adminCaptainsSubTab.value = subTab
+    }
+
+    fun openAdminWithdrawals() {
+        _adminCaptainsSubTab.value = AdminCaptainsSubTab.WITHDRAWALS
+        _adminTab.value = AdminTab.CAPTAINS
     }
 
     fun selectRideFilter(filter: RideFilter) {
@@ -568,6 +740,123 @@ class HepiTerabelViewModel(
         }
     }
 
+    fun updateCommissionPercent(percent: Double) {
+        if (percent < 0.0 || percent > 90.0 || percent.isNaN()) {
+            emitMessage("Commission must be between 0% and 90%")
+            return
+        }
+        viewModelScope.launch {
+            repository.updateCommissionPercent(percent)
+            emitMessage("Platform commission updated to ${formatPercent(percent)}")
+        }
+    }
+
+    fun updateUpiSettings(adminUpiId: String, merchantName: String): String? {
+        val cleanUpi = adminUpiId.trim()
+        val cleanMerchant = merchantName.trim().ifBlank { DEFAULT_MERCHANT_NAME }
+        if (cleanUpi.isNotBlank() && (!cleanUpi.contains("@") || cleanUpi.length < 5)) {
+            return "Enter a valid UPI ID (e.g., name@upi)"
+        }
+        viewModelScope.launch {
+            repository.updateUpiSettings(cleanUpi, cleanMerchant)
+            emitMessage(
+                if (cleanUpi.isBlank()) "UPI ID cleared"
+                else "UPI settings saved & synced to Firebase!"
+            )
+        }
+        return null
+    }
+
+    fun submitRideUpiUtr(rideId: String, utr: String): String? {
+        val digits = utr.filter { it.isDigit() }
+        if (digits.length != 12) {
+            return "Enter a valid 12-digit UTR / Reference number"
+        }
+        viewModelScope.launch {
+            repository.submitRideUpiUtr(rideId, digits)
+            emitMessage("UTR submitted! Payment Pending Confirmation.")
+        }
+        return null
+    }
+
+    fun verifyRidePayment(rideId: String) {
+        viewModelScope.launch {
+            repository.verifyRidePayment(rideId)
+            emitMessage("Payment Successful ✓ — marked as Paid!")
+        }
+    }
+
+    fun requestCaptainWithdrawal(
+        amount: Double,
+        payoutMethod: String,
+        upiId: String,
+        bankAccount: String,
+        bankIfsc: String,
+        bankHolder: String
+    ): String? {
+        val user = _currentUser.value ?: return "Not signed in"
+        val wallet = uiState.value.currentCaptainWallet
+        if (amount <= 0.0 || amount.isNaN()) return "Enter a valid amount greater than ₹0"
+        if (amount > wallet.netAvailableBalance + 0.009) {
+            return "Amount exceeds available balance (${formatRupee(wallet.netAvailableBalance)})"
+        }
+
+        val resolvedMethod: String
+        val resolvedDetails: String
+        val resolvedUpi: String
+        if (payoutMethod == WithdrawalEntity.METHOD_BANK) {
+            val cleanHolder = bankHolder.trim()
+            val cleanAccount = bankAccount.filter { it.isDigit() }
+            val cleanIfsc = bankIfsc.trim().uppercase()
+            when {
+                cleanHolder.length < 2 -> return "Enter the Account Holder Name"
+                cleanAccount.length < 9 -> return "Enter a valid Bank Account Number"
+                cleanIfsc.length < 8 -> return "Enter a valid IFSC Code (e.g., SBIN0001234)"
+            }
+            resolvedMethod = WithdrawalEntity.METHOD_BANK
+            resolvedDetails = "$cleanHolder · A/C $cleanAccount · IFSC $cleanIfsc"
+            resolvedUpi = ""
+        } else {
+            val cleanUpi = upiId.trim()
+            if (!cleanUpi.contains("@") || cleanUpi.length < 5) {
+                return "Enter a valid UPI ID (e.g., name@upi)"
+            }
+            resolvedMethod = WithdrawalEntity.METHOD_UPI
+            resolvedDetails = cleanUpi
+            resolvedUpi = cleanUpi
+        }
+
+        viewModelScope.launch {
+            repository.requestWithdrawal(
+                captainPhone = user.phone,
+                captainName = user.name,
+                amount = amount,
+                payoutMethod = resolvedMethod,
+                payoutDetails = resolvedDetails,
+                upiId = resolvedUpi,
+                adminCommissionDeducted = wallet.totalCommission,
+                upiNetEarnedSnapshot = wallet.upiNetEarned,
+                cashCommissionSnapshot = wallet.cashCommission
+            )
+            emitMessage("Withdrawal request of ${formatRupee(amount)} submitted via $resolvedMethod!")
+        }
+        return null
+    }
+
+    fun markWithdrawalPaid(withdrawal: WithdrawalEntity) {
+        viewModelScope.launch {
+            repository.markWithdrawalPaid(withdrawal.id)
+            emitMessage("Marked ${withdrawal.id} (${formatRupee(withdrawal.amount)}) as Paid")
+        }
+    }
+
+    fun rejectWithdrawal(withdrawal: WithdrawalEntity) {
+        viewModelScope.launch {
+            repository.rejectWithdrawal(withdrawal.id)
+            emitMessage("Withdrawal ${withdrawal.id} rejected & refunded to Available Balance")
+        }
+    }
+
     fun toggleCaptainBlocked(phone: String, name: String, blocked: Boolean) {
         viewModelScope.launch {
             repository.setCaptainBlocked(phone, blocked)
@@ -635,30 +924,99 @@ class HepiTerabelViewModel(
     }
 
     fun updatePickup(value: String) {
-        _bookingDraft.update { it.copy(pickupText = value, activeField = LocationField.PICKUP) }
+        _bookingDraft.update {
+            it.copy(
+                pickupText = value,
+                customPickupLandmark = null,
+                activeField = LocationField.PICKUP
+            )
+        }
+        triggerPlaceSearch(value)
     }
 
     fun updateDropoff(value: String) {
-        _bookingDraft.update { it.copy(dropoffText = value, activeField = LocationField.DROPOFF) }
+        _bookingDraft.update {
+            it.copy(
+                dropoffText = value,
+                customDropoffLandmark = null,
+                activeField = LocationField.DROPOFF
+            )
+        }
+        triggerPlaceSearch(value)
+    }
+
+    private fun triggerPlaceSearch(query: String) {
+        placeSearchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 3) {
+            _placeSuggestions.value = emptyList()
+            _isSearchingPlaces.value = false
+            return
+        }
+        placeSearchJob = viewModelScope.launch {
+            _isSearchingPlaces.value = true
+            delay(400L)
+            val results = geocodingClient.searchPlaces(trimmed)
+            _placeSuggestions.value = results
+            _isSearchingPlaces.value = false
+        }
+    }
+
+    fun clearPlaceSuggestions() {
+        placeSearchJob?.cancel()
+        _placeSuggestions.value = emptyList()
+        _isSearchingPlaces.value = false
     }
 
     fun pickLandmark(landmark: Landmark) {
         _bookingDraft.update { draft ->
             if (draft.activeField == LocationField.PICKUP) {
-                draft.copy(pickupText = landmark.name, activeField = LocationField.DROPOFF)
+                draft.copy(
+                    pickupText = landmark.name,
+                    customPickupLandmark = landmark,
+                    activeField = LocationField.DROPOFF
+                )
             } else {
-                draft.copy(dropoffText = landmark.name)
+                draft.copy(
+                    dropoffText = landmark.name,
+                    customDropoffLandmark = landmark
+                )
             }
         }
+        clearPlaceSuggestions()
+    }
+
+    fun useCurrentGpsLocation(lat: Double, lng: Double) {
+        clearPlaceSuggestions()
+        viewModelScope.launch {
+            _isFetchingGps.value = true
+            val resolved = geocodingClient.reverseGeocode(lat, lng)
+            _bookingDraft.update { draft ->
+                draft.copy(
+                    pickupText = resolved.name,
+                    customPickupLandmark = resolved,
+                    activeField = LocationField.DROPOFF
+                )
+            }
+            _isFetchingGps.value = false
+            emitMessage("Pickup set to your current GPS location")
+        }
+    }
+
+    fun notifyMessage(text: String) {
+        emitMessage(text)
     }
 
     fun swapLocations() {
         _bookingDraft.update { draft ->
             draft.copy(
                 pickupText = draft.dropoffText,
-                dropoffText = draft.pickupText
+                dropoffText = draft.pickupText,
+                customPickupLandmark = draft.customDropoffLandmark,
+                customDropoffLandmark = draft.customPickupLandmark
             )
         }
+        clearPlaceSuggestions()
     }
 
     fun selectVehicle(vehicleType: VehicleType) {
@@ -716,11 +1074,15 @@ class HepiTerabelViewModel(
 
     fun completeRide(rideId: String, fare: Int, isCaptain: Boolean) {
         viewModelScope.launch {
-            repository.completeRide(rideId)
+            val completed = repository.completeRide(rideId)
+            if (!completed) {
+                emitMessage("Confirm payment received first before completing the ride.")
+                return@launch
+            }
             _captainOtpInput.value = ""
             _captainOtpError.value = null
             if (isCaptain) {
-                emitMessage("Ride completed! +₹$fare added to Today's Earnings.")
+                emitMessage("Ride completed! +₹$fare added to earnings & commission updated.")
             } else {
                 emitMessage("Ride completed! Thanks for riding with Hepi Terabel.")
             }
@@ -832,6 +1194,22 @@ class HepiTerabelViewModel(
         val captainOtpError: String?,
         val selectedReceiptRide: RideEntity?,
         val cloudSyncState: CloudSyncState
+    )
+
+    private data class FinanceAndKycSlice(
+        val kycs: Map<String, CaptainKycEntity>,
+        val kycFilter: AdminKycFilter,
+        val commissionPercent: Double,
+        val adminUpiId: String,
+        val merchantName: String,
+        val withdrawals: List<WithdrawalEntity>,
+        val adminCaptainsSubTab: AdminCaptainsSubTab
+    )
+
+    private data class LocationSearchSlice(
+        val suggestions: List<Landmark>,
+        val isSearchingPlaces: Boolean,
+        val isFetchingGps: Boolean
     )
 
     companion object {

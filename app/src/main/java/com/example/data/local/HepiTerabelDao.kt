@@ -138,4 +138,79 @@ interface HepiTerabelDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertKyc(kyc: CaptainKycEntity)
+
+    // Complete Ride with Commission Calculation
+    @Query(
+        """
+        UPDATE rides
+        SET status = 'COMPLETED',
+            commissionPercentApplied = :commissionPercent,
+            commissionAmount = :commissionAmount,
+            netEarning = :netEarning,
+            updatedAt = :updatedAt,
+            completedAt = :updatedAt
+        WHERE id = :rideId
+        """
+    )
+    suspend fun completeRideWithCommission(
+        rideId: String,
+        commissionPercent: Double,
+        commissionAmount: Double,
+        netEarning: Double,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query(
+        """
+        UPDATE rides
+        SET upiUtrNumber = :utrNumber,
+            paymentStatus = :paymentStatus,
+            updatedAt = :updatedAt
+        WHERE id = :rideId
+        """
+    )
+    suspend fun updateRideUpiUtr(
+        rideId: String,
+        utrNumber: String,
+        paymentStatus: String = RideEntity.PAYMENT_STATUS_PENDING,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query(
+        """
+        UPDATE rides
+        SET paymentStatus = :paymentStatus,
+            updatedAt = :updatedAt
+        WHERE id = :rideId
+        """
+    )
+    suspend fun updateRidePaymentStatus(
+        rideId: String,
+        paymentStatus: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    // Platform Settings (/settings/commissionPercent)
+    @Query("SELECT * FROM platform_settings WHERE id = 1 LIMIT 1")
+    fun observePlatformSettings(): Flow<PlatformSettingsEntity?>
+
+    @Query("SELECT * FROM platform_settings WHERE id = 1 LIMIT 1")
+    suspend fun getPlatformSettings(): PlatformSettingsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPlatformSettings(settings: PlatformSettingsEntity)
+
+    // Withdrawals (/withdrawals/{withdrawalId})
+    @Query("SELECT * FROM withdrawals ORDER BY requestedAt DESC")
+    fun observeAllWithdrawals(): Flow<List<WithdrawalEntity>>
+
+    @Query("SELECT * FROM withdrawals ORDER BY requestedAt DESC")
+    suspend fun getAllWithdrawalsList(): List<WithdrawalEntity>
+
+    @Query("SELECT * FROM withdrawals WHERE id = :id LIMIT 1")
+    suspend fun getWithdrawalById(id: String): WithdrawalEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWithdrawal(withdrawal: WithdrawalEntity)
 }
+

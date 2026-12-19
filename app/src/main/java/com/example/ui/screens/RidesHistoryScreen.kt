@@ -44,18 +44,25 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.RideEntity
+import com.example.data.model.DEFAULT_COMMISSION_PERCENT
 import com.example.data.model.RideStatus
+import com.example.data.model.formatPercent
+import com.example.data.model.formatRupee
 import com.example.ui.RideFilter
 import com.example.ui.components.MonoBadge
+import com.example.ui.components.PaymentMethodBadge
 import com.example.ui.components.RouteTimelineSummary
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatTimestamp
 import com.example.ui.components.icon
+import com.example.ui.effectiveRideCommission
 import com.example.ui.theme.BrandBlack
 import com.example.ui.theme.BrandMuted
 import com.example.ui.theme.BrandYellow
 import com.example.ui.theme.BrandYellowSoft
 import com.example.ui.theme.OutlineLight
+import com.example.ui.theme.StatusGreen
+import com.example.ui.theme.StatusRed
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfacePage
 import com.example.ui.theme.SurfaceVariantLight
@@ -67,6 +74,7 @@ fun RidesHistoryScreen(
     rides: List<RideEntity>,
     filter: RideFilter,
     selectedReceiptRide: RideEntity?,
+    commissionPercent: Double = DEFAULT_COMMISSION_PERCENT,
     onFilterSelect: (RideFilter) -> Unit,
     onRideClick: (RideEntity) -> Unit,
     onDismissReceipt: () -> Unit,
@@ -211,6 +219,7 @@ fun RidesHistoryScreen(
         ) {
             RideReceiptSheetContent(
                 ride = receipt,
+                commissionPercent = commissionPercent,
                 onClose = onDismissReceipt
             )
         }
@@ -291,13 +300,14 @@ private fun RideHistoryCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    PaymentMethodBadge(paymentMethod = ride.payment())
                     MonoBadge(
                         text = ride.id,
                         backgroundColor = SurfaceVariantLight,
                         textColor = BrandBlack
                     )
                     Text(
-                        text = "${String.format(Locale.US, "%.1f km", ride.distanceKm)} · ${ride.payment().label}",
+                        text = String.format(Locale.US, "%.1f km", ride.distanceKm),
                         style = MaterialTheme.typography.labelSmall,
                         color = BrandMuted
                     )
@@ -316,6 +326,7 @@ private fun RideHistoryCard(
 @Composable
 private fun RideReceiptSheetContent(
     ride: RideEntity,
+    commissionPercent: Double,
     onClose: () -> Unit
 ) {
     Column(
@@ -361,7 +372,35 @@ private fun RideReceiptSheetContent(
             ReceiptRow("Distance", String.format(Locale.US, "%.1f km", ride.distanceKm))
             ReceiptRow("Base Fare", "₹${ride.baseFare}")
             ReceiptRow("Distance Charge", "₹${ride.distanceCharge}")
-            ReceiptRow("Payment Method", ride.payment().label)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(text = "Payment Method", style = MaterialTheme.typography.bodyMedium, color = BrandMuted)
+                PaymentMethodBadge(paymentMethod = ride.payment())
+            }
+            ReceiptRow(
+                "Payment Status",
+                if (ride.isPaymentPaid()) "Payment Successful ✓" else "Payment Pending Confirmation",
+                valueColor = if (ride.isPaymentPaid()) StatusGreen else BrandMuted
+            )
+            if (ride.upiUtrNumber.isNotBlank()) {
+                ReceiptRow("UTR / Ref No.", ride.upiUtrNumber)
+            }
+            if (ride.rideStatus() == RideStatus.COMPLETED && ride.isPaymentPaid()) {
+                val comm = effectiveRideCommission(ride, commissionPercent)
+                ReceiptRow(
+                    "Admin Commission (${formatPercent(comm.commissionPercent)})",
+                    "-${formatRupee(comm.commissionAmount)}",
+                    valueColor = StatusRed
+                )
+                ReceiptRow(
+                    "Captain Net Earning",
+                    formatRupee(comm.netEarning),
+                    valueColor = StatusGreen
+                )
+            }
             ride.captainName?.let { ReceiptRow("Captain", it) }
             ride.vehicleNumber?.let { ReceiptRow("Vehicle Number", it) }
             ReceiptRow("Start OTP", ride.otp)
@@ -405,7 +444,7 @@ private fun RideReceiptSheetContent(
 }
 
 @Composable
-private fun ReceiptRow(label: String, value: String) {
+private fun ReceiptRow(label: String, value: String, valueColor: Color = BrandBlack) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween
@@ -415,7 +454,7 @@ private fun ReceiptRow(label: String, value: String) {
             text = value,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
-            color = BrandBlack
+            color = valueColor
         )
     }
 }

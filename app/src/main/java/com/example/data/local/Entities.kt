@@ -41,6 +41,10 @@ data class RideEntity(
     val pickupY: Float,
     val dropoffX: Float,
     val dropoffY: Float,
+    val pickupLat: Double = 12.9756,
+    val pickupLng: Double = 77.6066,
+    val dropoffLat: Double = 12.9352,
+    val dropoffLng: Double = 77.6245,
     val vehicleType: String, // VehicleType.name
     val distanceKm: Double,
     val fareAmount: Int,
@@ -51,6 +55,11 @@ data class RideEntity(
     val status: String, // RideStatus.name
     val createdByRole: String, // UserRole.name
     val isSimulated: Boolean = false,
+    val commissionPercentApplied: Double = 0.0,
+    val commissionAmount: Double = 0.0,
+    val netEarning: Double = 0.0,
+    val upiUtrNumber: String = "",
+    val paymentStatus: String = PAYMENT_STATUS_PENDING, // pending_confirmation | paid
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val completedAt: Long? = null
@@ -59,10 +68,22 @@ data class RideEntity(
         runCatching { VehicleType.valueOf(vehicleType) }.getOrDefault(VehicleType.BIKE)
 
     fun payment(): PaymentMethod =
-        runCatching { PaymentMethod.valueOf(paymentMethod) }.getOrDefault(PaymentMethod.CASH)
+        runCatching { PaymentMethod.valueOf(paymentMethod.uppercase()) }.getOrDefault(PaymentMethod.CASH)
 
     fun rideStatus(): RideStatus =
         runCatching { RideStatus.valueOf(status) }.getOrDefault(RideStatus.SEARCHING)
+
+    fun isPaymentPaid(): Boolean =
+        paymentStatus.equals(PAYMENT_STATUS_PAID, ignoreCase = true) ||
+            paymentStatus.equals(PAYMENT_STATUS_VERIFIED, ignoreCase = true)
+
+    fun isPaymentVerified(): Boolean = isPaymentPaid()
+
+    companion object {
+        const val PAYMENT_STATUS_PENDING = "pending_confirmation"
+        const val PAYMENT_STATUS_PAID = "paid"
+        const val PAYMENT_STATUS_VERIFIED = "verified"
+    }
 }
 
 @Entity(tableName = "captain_session")
@@ -121,3 +142,39 @@ data class CaptainKycEntity(
         const val STATUS_REJECTED = "rejected"
     }
 }
+
+@Entity(tableName = "platform_settings")
+data class PlatformSettingsEntity(
+    @PrimaryKey val id: Int = 1,
+    val commissionPercent: Double = 10.0,
+    val adminUpiId: String = "",
+    val merchantName: String = "Hepi Terabel",
+    val updatedAt: Long = 1L
+)
+
+@Entity(tableName = "withdrawals")
+data class WithdrawalEntity(
+    @PrimaryKey val id: String,
+    val captainPhone: String,
+    val captainName: String,
+    val amount: Double,
+    val upiId: String,
+    val payoutMethod: String = METHOD_UPI, // UPI | Bank
+    val payoutDetails: String = "",
+    val status: String = STATUS_PENDING, // pending | paid | rejected
+    val adminCommissionDeducted: Double = 0.0,
+    val upiNetEarnedSnapshot: Double = 0.0,
+    val cashCommissionSnapshot: Double = 0.0,
+    val requestedAt: Long = System.currentTimeMillis(),
+    val processedAt: Long? = null,
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    companion object {
+        const val STATUS_PENDING = "pending"
+        const val STATUS_PAID = "paid"
+        const val STATUS_REJECTED = "rejected"
+        const val METHOD_UPI = "UPI"
+        const val METHOD_BANK = "Bank"
+    }
+}
+

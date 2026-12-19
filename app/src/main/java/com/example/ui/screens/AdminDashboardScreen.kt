@@ -79,12 +79,16 @@ import androidx.compose.ui.unit.sp
 import com.example.data.local.CaptainKycEntity
 import com.example.data.local.RideEntity
 import com.example.data.local.UserEntity
+import com.example.data.local.WithdrawalEntity
+import com.example.data.model.CaptainWalletBreakdown
 import com.example.data.model.FareRate
+import com.example.data.model.PaymentMethod
 import com.example.data.model.RideStatus
 import com.example.data.model.UserRole
 import com.example.data.model.VehicleType
 import com.example.data.remote.CloudSyncState
 import com.example.data.remote.CloudSyncStatus
+import com.example.ui.AdminCaptainsSubTab
 import com.example.ui.AdminKycFilter
 import com.example.ui.AdminOverviewStats
 import com.example.ui.AdminRideFilter
@@ -95,6 +99,7 @@ import com.example.ui.components.RouteTimelineSummary
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatTimestamp
 import com.example.ui.components.icon
+import com.example.ui.computeCaptainWalletBreakdown
 import com.example.ui.theme.BrandBlack
 import com.example.ui.theme.BrandBlackElevated
 import com.example.ui.theme.BrandMuted
@@ -113,19 +118,31 @@ import java.util.Locale
 @Composable
 fun AdminDashboardScreen(
     currentTab: AdminTab,
+    captainsSubTab: AdminCaptainsSubTab,
     stats: AdminOverviewStats,
     fareRates: Map<VehicleType, FareRate>,
+    commissionPercent: Double,
+    adminUpiId: String,
+    merchantName: String,
     allUsers: List<UserEntity>,
     allKycs: Map<String, CaptainKycEntity>,
+    allWithdrawals: List<WithdrawalEntity>,
     allRides: List<RideEntity>,
     rideSearchQuery: String,
     rideFilter: AdminRideFilter,
     kycFilter: AdminKycFilter,
     cloudSyncState: CloudSyncState,
     onSelectAdminTab: (AdminTab) -> Unit,
+    onSelectCaptainsSubTab: (AdminCaptainsSubTab) -> Unit,
+    onOpenWithdrawals: () -> Unit,
     onUpdateFareRate: (VehicleType, Int, Int) -> Unit,
     onResetFareRates: () -> Unit,
+    onUpdateCommissionPercent: (Double) -> Unit,
+    onUpdateUpiSettings: (String, String) -> String?,
+    onVerifyRidePayment: (String) -> Unit,
     onToggleCaptainBlocked: (String, String, Boolean) -> Unit,
+    onMarkWithdrawalPaid: (WithdrawalEntity) -> Unit,
+    onRejectWithdrawal: (WithdrawalEntity) -> Unit,
     onKycFilterSelect: (AdminKycFilter) -> Unit,
     onApproveCaptainKyc: (String, String) -> Unit,
     onRejectCaptainKyc: (String, String, String) -> Unit,
@@ -142,11 +159,14 @@ fun AdminDashboardScreen(
     when (currentTab) {
         AdminTab.OVERVIEW -> AdminOverviewContent(
             stats = stats,
+            commissionPercent = commissionPercent,
             allRides = allRides,
             pendingKycCount = allKycs.values.count { it.kycStatus == CaptainKycEntity.STATUS_PENDING },
             cloudSyncState = cloudSyncState,
             onNavigateTab = onSelectAdminTab,
+            onOpenWithdrawals = onOpenWithdrawals,
             onCancelRideRequest = { cancelRideTarget = it },
+            onVerifyRidePayment = onVerifyRidePayment,
             onSyncNow = onSyncNow,
             onLogoutClick = { showLogoutDialog = true },
             modifier = modifier
@@ -154,8 +174,13 @@ fun AdminDashboardScreen(
 
         AdminTab.FARES -> AdminFareControlContent(
             fareRates = fareRates,
+            commissionPercent = commissionPercent,
+            adminUpiId = adminUpiId,
+            merchantName = merchantName,
             onUpdateFareRate = onUpdateFareRate,
             onResetFareRates = onResetFareRates,
+            onUpdateCommissionPercent = onUpdateCommissionPercent,
+            onUpdateUpiSettings = onUpdateUpiSettings,
             modifier = modifier
         )
 
@@ -170,9 +195,15 @@ fun AdminDashboardScreen(
         )
 
         AdminTab.CAPTAINS -> AdminCaptainsContent(
+            subTab = captainsSubTab,
             users = allUsers,
             rides = allRides,
+            withdrawals = allWithdrawals,
+            commissionPercent = commissionPercent,
+            onSubTabSelect = onSelectCaptainsSubTab,
             onToggleBlocked = onToggleCaptainBlocked,
+            onMarkWithdrawalPaid = onMarkWithdrawalPaid,
+            onRejectWithdrawal = onRejectWithdrawal,
             modifier = modifier
         )
 
@@ -183,6 +214,7 @@ fun AdminDashboardScreen(
             onSearchChange = onRideSearchChange,
             onFilterSelect = onRideFilterSelect,
             onCancelRideRequest = { cancelRideTarget = it },
+            onVerifyRidePayment = onVerifyRidePayment,
             modifier = modifier
         )
     }
@@ -263,11 +295,14 @@ fun AdminDashboardScreen(
 @Composable
 private fun AdminOverviewContent(
     stats: AdminOverviewStats,
+    commissionPercent: Double,
     allRides: List<RideEntity>,
     pendingKycCount: Int,
     cloudSyncState: CloudSyncState,
     onNavigateTab: (AdminTab) -> Unit,
+    onOpenWithdrawals: () -> Unit,
     onCancelRideRequest: (RideEntity) -> Unit,
+    onVerifyRidePayment: (String) -> Unit,
     onSyncNow: () -> Unit,
     onLogoutClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -481,11 +516,27 @@ private fun AdminOverviewContent(
                 )
             }
 
+            // Cash vs UPI & Commission Summary Banner
+            AdminOverviewFinanceCard(
+                stats = stats,
+                commissionPercent = commissionPercent
+            )
+
             // Quick Management Shortcuts
             Text(
                 text = "Quick Controls",
                 style = MaterialTheme.typography.titleMedium,
                 color = BrandBlack
+            )
+            QuickNavCard(
+                title = if (stats.pendingWithdrawalsCount > 0) {
+                    "Withdrawals & Payouts (${stats.pendingWithdrawalsCount} pending)"
+                } else {
+                    "Withdrawals & Payouts"
+                },
+                subtitle = "Verify Cash vs UPI, commission earned & mark paid",
+                icon = Icons.Rounded.CurrencyRupee,
+                onClick = onOpenWithdrawals
             )
             QuickNavCard(
                 title = if (pendingKycCount > 0) "KYC Verification ($pendingKycCount pending)" else "KYC Verification",
@@ -494,8 +545,8 @@ private fun AdminOverviewContent(
                 onClick = { onNavigateTab(AdminTab.KYC) }
             )
             QuickNavCard(
-                title = "Fare Rate Control",
-                subtitle = "Update Base & Per-KM fares for Bike, Auto, and Cab",
+                title = "Fare & Commission Control",
+                subtitle = "Update Base, Per-KM rates & Platform Commission (%)",
                 icon = Icons.Rounded.Tune,
                 onClick = { onNavigateTab(AdminTab.FARES) }
             )
@@ -522,7 +573,8 @@ private fun AdminOverviewContent(
                 activeRides.take(3).forEach { ride ->
                     AdminRideMonitorCard(
                         ride = ride,
-                        onCancelClick = { onCancelRideRequest(ride) }
+                        onCancelClick = { onCancelRideRequest(ride) },
+                        onVerifyPayment = { onVerifyRidePayment(ride.id) }
                     )
                 }
             }
@@ -644,8 +696,13 @@ private fun QuickNavCard(
 @Composable
 private fun AdminFareControlContent(
     fareRates: Map<VehicleType, FareRate>,
+    commissionPercent: Double,
+    adminUpiId: String,
+    merchantName: String,
     onUpdateFareRate: (VehicleType, Int, Int) -> Unit,
     onResetFareRates: () -> Unit,
+    onUpdateCommissionPercent: (Double) -> Unit,
+    onUpdateUpiSettings: (String, String) -> String?,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -664,16 +721,29 @@ private fun AdminFareControlContent(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Fare Rate Control",
+                    text = "Settings, Fares & Commission",
                     style = MaterialTheme.typography.headlineLarge,
                     color = BrandBlack
                 )
                 Text(
-                    text = "Synced live to Firebase Realtime Database. Rider fares recalculate immediately.",
+                    text = "Synced live to Firebase Realtime Database. Admin UPI QR, Rider fares & Captain payouts update automatically.",
                     style = MaterialTheme.typography.bodySmall,
                     color = BrandMuted
                 )
             }
+
+            // Admin UPI ID & Merchant Name Settings Card
+            AdminUpiSettingsCard(
+                adminUpiId = adminUpiId,
+                merchantName = merchantName,
+                onSaveUpiSettings = onUpdateUpiSettings
+            )
+
+            // Platform Commission (%) Setting Card
+            AdminCommissionSettingCard(
+                commissionPercent = commissionPercent,
+                onSaveCommission = onUpdateCommissionPercent
+            )
 
             VehicleType.entries.forEach { vehicleType ->
                 val currentRate = fareRates[vehicleType] ?: vehicleType.defaultFareRate()
@@ -851,14 +921,21 @@ private fun VehicleFareEditorCard(
 
 @Composable
 private fun AdminCaptainsContent(
+    subTab: AdminCaptainsSubTab,
     users: List<UserEntity>,
     rides: List<RideEntity>,
+    withdrawals: List<WithdrawalEntity>,
+    commissionPercent: Double,
+    onSubTabSelect: (AdminCaptainsSubTab) -> Unit,
     onToggleBlocked: (String, String, Boolean) -> Unit,
+    onMarkWithdrawalPaid: (WithdrawalEntity) -> Unit,
+    onRejectWithdrawal: (WithdrawalEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val captains = users.filter { it.userRole() == UserRole.CAPTAIN }
     val approvedCount = captains.count { !it.isBlocked }
     val blockedCount = captains.count { it.isBlocked }
+    val pendingWdCount = withdrawals.count { it.status == WithdrawalEntity.STATUS_PENDING }
 
     Box(
         modifier = modifier
@@ -874,80 +951,142 @@ private fun AdminCaptainsContent(
         ) {
             Spacer(modifier = Modifier.height(14.dp))
             Text(
-                text = "Captain Management",
+                text = if (subTab == AdminCaptainsSubTab.CAPTAINS) "Captain Management" else "Withdrawals & Payouts",
                 style = MaterialTheme.typography.headlineLarge,
                 color = BrandBlack
             )
             Text(
-                text = "Blocked captains cannot go Online or accept new ride requests.",
+                text = if (subTab == AdminCaptainsSubTab.CAPTAINS) {
+                    "Approve/block captains and review Cash vs UPI & commission per captain."
+                } else {
+                    "Verify Cash Collected, UPI Collected, Commission Earned & Net Payable before marking paid."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = BrandMuted
             )
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Surface(shape = RoundedCornerShape(50), color = BrandBlack) {
-                    Text(
-                        text = "${captains.size} Total",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = BrandYellow,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                }
-                Surface(shape = RoundedCornerShape(50), color = StatusGreenSoft) {
-                    Text(
-                        text = "$approvedCount Approved",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = StatusGreen,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                }
-                Surface(shape = RoundedCornerShape(50), color = StatusRedSoft) {
-                    Text(
-                        text = "$blockedCount Blocked",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = StatusRed,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
+            // Captains | Withdrawals Sub-Tab Switcher
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(SurfaceVariantLight)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AdminCaptainsSubTab.entries.forEach { tab ->
+                    val selected = subTab == tab
+                    val label = if (tab == AdminCaptainsSubTab.WITHDRAWALS && pendingWdCount > 0) {
+                        "Withdrawals ($pendingWdCount)"
+                    } else {
+                        tab.label
+                    }
+                    Surface(
+                        onClick = { onSubTabSelect(tab) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) BrandBlack else Color.Transparent,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("admin_subtab_${tab.name.lowercase()}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) BrandYellow else BrandBlack,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            if (captains.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "No registered Captains yet.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = BrandMuted
-                    )
-                }
+            if (subTab == AdminCaptainsSubTab.WITHDRAWALS) {
+                AdminWithdrawalsListContent(
+                    withdrawals = withdrawals,
+                    allRides = rides,
+                    commissionPercent = commissionPercent,
+                    onMarkPaid = onMarkWithdrawalPaid,
+                    onReject = onRejectWithdrawal,
+                    modifier = Modifier.weight(1f)
+                )
             } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(bottom = 20.dp)
-                ) {
-                    items(captains, key = { it.phone }) { captain ->
-                        val captainCompleted = rides.filter {
-                            it.rideStatus() == RideStatus.COMPLETED && it.captainPhone == captain.phone
-                        }
-                        val completedSum = captainCompleted.sumOf { it.fareAmount }
-                        val earnings = maxOf(captain.earnings, completedSum)
-                        CaptainManagementCard(
-                            captain = captain,
-                            totalEarnings = earnings,
-                            completedRides = captainCompleted.size,
-                            onToggleBlocked = { blocked ->
-                                onToggleBlocked(captain.phone, captain.name, blocked)
-                            }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(shape = RoundedCornerShape(50), color = BrandBlack) {
+                        Text(
+                            text = "${captains.size} Total",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandYellow,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
+                    }
+                    Surface(shape = RoundedCornerShape(50), color = StatusGreenSoft) {
+                        Text(
+                            text = "$approvedCount Approved",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StatusGreen,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                    Surface(shape = RoundedCornerShape(50), color = StatusRedSoft) {
+                        Text(
+                            text = "$blockedCount Blocked",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StatusRed,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                if (captains.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No registered Captains yet.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = BrandMuted
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(bottom = 20.dp)
+                    ) {
+                        items(captains, key = { it.phone }) { captain ->
+                            val captainCompleted = rides.filter {
+                                it.rideStatus() == RideStatus.COMPLETED && it.captainPhone == captain.phone
+                            }
+                            val completedSum = captainCompleted.sumOf { it.fareAmount }
+                            val earnings = maxOf(captain.earnings, completedSum)
+                            val breakdown = computeCaptainWalletBreakdown(
+                                captainPhone = captain.phone,
+                                allRides = rides,
+                                withdrawals = withdrawals,
+                                fallbackCommissionPercent = commissionPercent
+                            )
+                            CaptainManagementCard(
+                                captain = captain,
+                                totalEarnings = earnings,
+                                completedRides = captainCompleted.size,
+                                financeBreakdown = breakdown,
+                                onToggleBlocked = { blocked ->
+                                    onToggleBlocked(captain.phone, captain.name, blocked)
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -960,6 +1099,7 @@ private fun CaptainManagementCard(
     captain: UserEntity,
     totalEarnings: Int,
     completedRides: Int,
+    financeBreakdown: CaptainWalletBreakdown,
     onToggleBlocked: (Boolean) -> Unit
 ) {
     val isApproved = !captain.isBlocked
@@ -1032,6 +1172,8 @@ private fun CaptainManagementCard(
                 }
             }
 
+            AdminCaptainFinanceBreakdownGrid(breakdown = financeBreakdown)
+
             HorizontalDivider(color = OutlineLight)
 
             Row(
@@ -1089,6 +1231,7 @@ private fun AdminRidesMonitorContent(
     onSearchChange: (String) -> Unit,
     onFilterSelect: (AdminRideFilter) -> Unit,
     onCancelRideRequest: (RideEntity) -> Unit,
+    onVerifyRidePayment: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val filteredRides = rides.filter { ride ->
@@ -1229,7 +1372,8 @@ private fun AdminRidesMonitorContent(
                     items(filteredRides, key = { it.id }) { ride ->
                         AdminRideMonitorCard(
                             ride = ride,
-                            onCancelClick = { onCancelRideRequest(ride) }
+                            onCancelClick = { onCancelRideRequest(ride) },
+                            onVerifyPayment = { onVerifyRidePayment(ride.id) }
                         )
                     }
                 }
@@ -1241,7 +1385,8 @@ private fun AdminRidesMonitorContent(
 @Composable
 private fun AdminRideMonitorCard(
     ride: RideEntity,
-    onCancelClick: () -> Unit
+    onCancelClick: () -> Unit,
+    onVerifyPayment: () -> Unit
 ) {
     val canCancel = ride.rideStatus() == RideStatus.SEARCHING ||
         ride.rideStatus() == RideStatus.ACCEPTED ||
@@ -1313,6 +1458,14 @@ private fun AdminRideMonitorCard(
                         color = if (ride.captainName != null) BrandBlack else BrandMuted
                     )
                 }
+            }
+
+            if (ride.rideStatus() != RideStatus.CANCELLED) {
+                PaymentVerificationBadgeRow(
+                    ride = ride,
+                    onVerifyPayment = onVerifyPayment,
+                    testTagPrefix = "admin_verify_payment"
+                )
             }
 
             HorizontalDivider(color = OutlineLight)

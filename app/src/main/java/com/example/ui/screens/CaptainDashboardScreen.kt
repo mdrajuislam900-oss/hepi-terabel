@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CurrencyRupee
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Schedule
@@ -57,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -67,6 +69,9 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.local.RideEntity
 import com.example.data.model.RideStatus
+import com.example.data.local.WithdrawalEntity
+import com.example.data.model.CaptainWalletBreakdown
+import com.example.data.model.PaymentMethod
 import com.example.ui.CaptainDashboardStats
 import com.example.ui.components.BrandLogoMark
 import com.example.ui.components.MonoBadge
@@ -88,6 +93,7 @@ import com.example.ui.theme.StatusRedSoft
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfacePage
 import com.example.ui.theme.SurfaceVariantLight
+import com.example.util.openGoogleMapsNavigation
 import java.util.Locale
 
 @Composable
@@ -95,18 +101,30 @@ fun CaptainDashboardScreen(
     isOnline: Boolean,
     isBlocked: Boolean,
     stats: CaptainDashboardStats,
+    wallet: CaptainWalletBreakdown,
+    commissionPercent: Double,
+    recentWithdrawals: List<WithdrawalEntity>,
     activeRide: RideEntity?,
     incomingRequests: List<RideEntity>,
     otpInput: String,
     otpError: String?,
     onToggleOnline: (Boolean) -> Unit,
     onSwitchToRider: () -> Unit,
+    onRequestWithdrawal: (
+        amount: Double,
+        payoutMethod: String,
+        upiId: String,
+        bankAccount: String,
+        bankIfsc: String,
+        bankHolder: String
+    ) -> String?,
     onAcceptRide: (String) -> Unit,
     onRejectRide: (String) -> Unit,
     onOtpChange: (String) -> Unit,
     onStartRideWithOtp: (String) -> Unit,
     onCompleteRide: (String, Int) -> Unit,
     onCancelRide: (String) -> Unit,
+    onVerifyRidePayment: (String) -> Unit = {},
     onCreateDemoRequest: () -> Unit,
     onCallRider: (String, String) -> Unit,
     modifier: Modifier = Modifier
@@ -266,6 +284,14 @@ fun CaptainDashboardScreen(
                 )
             }
 
+            // Cash vs UPI Earnings Breakdown & Withdraw Money Wallet
+            CaptainWalletBreakdownCard(
+                wallet = wallet,
+                commissionPercent = commissionPercent,
+                recentWithdrawals = recentWithdrawals,
+                onRequestWithdrawal = onRequestWithdrawal
+            )
+
             // Body Content based on Blocked / Online / Active Ride / Incoming Requests
             when {
                 isBlocked -> {
@@ -324,6 +350,7 @@ fun CaptainDashboardScreen(
                             onCompleteRide(captainActiveRide.id, captainActiveRide.fareAmount)
                         },
                         onCancelRide = { cancelTargetId = captainActiveRide.id },
+                        onVerifyPayment = { onVerifyRidePayment(captainActiveRide.id) },
                         onCallRider = {
                             onCallRider(captainActiveRide.riderName, captainActiveRide.riderPhone)
                         }
@@ -709,6 +736,7 @@ private fun CaptainActiveRideCard(
     onStartRide: () -> Unit,
     onCompleteRide: () -> Unit,
     onCancelRide: () -> Unit,
+    onVerifyPayment: () -> Unit,
     onCallRider: () -> Unit
 ) {
     val isInProgress = ride.rideStatus() == RideStatus.IN_PROGRESS
@@ -786,6 +814,52 @@ private fun CaptainActiveRideCard(
             RouteTimelineSummary(
                 pickup = ride.pickupName,
                 dropoff = ride.dropoffName
+            )
+
+            // Prominent Google Maps Navigation Button (pickup when accepted, drop-off when ongoing)
+            val navContext = LocalContext.current
+            Button(
+                onClick = {
+                    val destLat = if (isInProgress) ride.dropoffLat else ride.pickupLat
+                    val destLng = if (isInProgress) ride.dropoffLng else ride.pickupLng
+                    openGoogleMapsNavigation(
+                        context = navContext,
+                        destLat = destLat,
+                        destLng = destLng
+                    )
+                },
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isInProgress) BrandBlack else BrandYellow,
+                    contentColor = if (isInProgress) BrandYellow else BrandBlack
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("captain_navigate_maps_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Navigation,
+                    contentDescription = "Navigate in Google Maps",
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isInProgress) {
+                        "Navigate in Google Maps"
+                    } else {
+                        "Navigate to Pickup · Google Maps"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            // One-click Payment Confirmation (CASH & UPI) — shows UTR if submitted
+            PaymentVerificationBadgeRow(
+                ride = ride,
+                onVerifyPayment = onVerifyPayment,
+                testTagPrefix = "captain_verify_payment"
             )
 
             if (!isInProgress) {
@@ -884,30 +958,49 @@ private fun CaptainActiveRideCard(
                     }
                 }
             } else {
-                // Ride Started -> Complete Ride button adds fare to Today's Earnings
-                Button(
-                    onClick = onCompleteRide,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = BrandYellow,
-                        contentColor = BrandBlack
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .testTag("captain_complete_ride_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "${stringResource(R.string.btn_complete_ride)}  ·  +₹${ride.fareAmount}",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                // Ride Started -> Complete Ride only after paymentStatus is marked "paid"
+                val isPaid = ride.isPaymentPaid()
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(
+                        onClick = onCompleteRide,
+                        enabled = isPaid,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BrandYellow,
+                            contentColor = BrandBlack,
+                            disabledContainerColor = SurfaceVariantLight,
+                            disabledContentColor = BrandMuted
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .testTag("captain_complete_ride_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isPaid) {
+                                "${stringResource(R.string.btn_complete_ride)}  ·  +₹${ride.fareAmount}"
+                            } else {
+                                "Confirm Payment First to Complete"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    if (!isPaid) {
+                        Text(
+                            text = "Tap \"Confirm ${if (ride.payment() == PaymentMethod.CASH) "Cash" else "UPI"} Received ✓\" above to update earnings & commission.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
 

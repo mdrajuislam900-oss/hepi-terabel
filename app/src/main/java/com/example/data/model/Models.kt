@@ -72,18 +72,20 @@ data class Landmark(
     val name: String,
     val area: String,
     val mapX: Float, // Normalized 0f..1f on mock map
-    val mapY: Float  // Normalized 0f..1f on mock map
+    val mapY: Float, // Normalized 0f..1f on mock map
+    val lat: Double = 12.9716,
+    val lng: Double = 77.5946
 )
 
 val DEFAULT_LANDMARKS = listOf(
-    Landmark("mg_road", "MG Road Metro", "Central", 0.24f, 0.36f),
-    Landmark("indiranagar", "Indiranagar 100ft Rd", "East", 0.72f, 0.28f),
-    Landmark("koramangala", "Koramangala BDA", "South", 0.56f, 0.72f),
-    Landmark("hsr_layout", "HSR Sector 2", "South East", 0.78f, 0.76f),
-    Landmark("central_stn", "Central Railway Stn", "West", 0.16f, 0.62f),
-    Landmark("tech_park", "Cyber Tech Park", "North East", 0.84f, 0.18f),
-    Landmark("city_mall", "Orion City Mall", "North", 0.44f, 0.20f),
-    Landmark("airport_gate", "City Airport Gate", "North West", 0.18f, 0.19f)
+    Landmark("mg_road", "MG Road Metro", "Central", 0.24f, 0.36f, 12.9756, 77.6066),
+    Landmark("indiranagar", "Indiranagar 100ft Rd", "East", 0.72f, 0.28f, 12.9784, 77.6408),
+    Landmark("koramangala", "Koramangala BDA", "South", 0.56f, 0.72f, 12.9352, 77.6245),
+    Landmark("hsr_layout", "HSR Sector 2", "South East", 0.78f, 0.76f, 12.9121, 77.6446),
+    Landmark("central_stn", "Central Railway Stn", "West", 0.16f, 0.62f, 12.9781, 77.5697),
+    Landmark("tech_park", "Cyber Tech Park", "North East", 0.84f, 0.18f, 13.0458, 77.6203),
+    Landmark("city_mall", "Orion City Mall", "North", 0.44f, 0.20f, 13.0110, 77.5550),
+    Landmark("airport_gate", "City Airport Gate", "North West", 0.18f, 0.19f, 13.1986, 77.7066)
 )
 
 fun resolveLandmark(query: String, fallbackIndex: Int = 0): Landmark {
@@ -107,16 +109,25 @@ fun resolveLandmark(query: String, fallbackIndex: Int = 0): Landmark {
         name = trimmed,
         area = "City Area",
         mapX = mx,
-        mapY = my
+        mapY = my,
+        lat = 12.90 + (my * 0.16),
+        lng = 77.53 + (mx * 0.15)
     )
 }
 
 fun computeDistanceKm(pickup: Landmark, dropoff: Landmark): Double {
     if (pickup.name.equals(dropoff.name, ignoreCase = true)) return 1.2
-    val raw = hypot((dropoff.mapX - pickup.mapX).toDouble(), (dropoff.mapY - pickup.mapY).toDouble())
-    // Map unit distance into realistic city km range (1.4 km – 16.5 km)
-    val scaled = (raw * 17.5).coerceIn(1.4, 16.5)
-    return (scaled * 10.0).roundToInt() / 10.0
+    val earthRadiusKm = 6371.0
+    val dLat = Math.toRadians(dropoff.lat - pickup.lat)
+    val dLon = Math.toRadians(dropoff.lng - pickup.lng)
+    val a = kotlin.math.sin(dLat / 2) * kotlin.math.sin(dLat / 2) +
+        kotlin.math.cos(Math.toRadians(pickup.lat)) *
+        kotlin.math.cos(Math.toRadians(dropoff.lat)) *
+        kotlin.math.sin(dLon / 2) * kotlin.math.sin(dLon / 2)
+    val c = 2 * kotlin.math.atan2(kotlin.math.sqrt(a), kotlin.math.sqrt(1 - a))
+    val haversineKm = earthRadiusKm * c
+    val roadAdjusted = (haversineKm * 1.22).coerceIn(0.8, 120.0)
+    return (roadAdjusted * 10.0).roundToInt() / 10.0
 }
 
 data class DemoCaptainProfile(
@@ -173,3 +184,77 @@ fun generateVehicleNumber(vehicleType: VehicleType): String {
         VehicleType.CAB -> "HT 01 CB $num"
     }
 }
+
+const val DEFAULT_COMMISSION_PERCENT = 10.0
+const val DEFAULT_ADMIN_UPI_ID = ""
+const val DEFAULT_MERCHANT_NAME = "Hepi Terabel"
+
+fun roundToTwoDecimals(value: Double): Double =
+    (value * 100.0).roundToInt() / 100.0
+
+fun formatRupee(amount: Double): String {
+    val rounded = roundToTwoDecimals(amount)
+    val absVal = abs(rounded)
+    val sign = if (rounded < -0.004) "-" else ""
+    return if (abs(absVal - absVal.roundToInt()) < 0.005) {
+        "$sign₹${absVal.roundToInt()}"
+    } else {
+        "$sign₹${String.format(java.util.Locale.US, "%.2f", absVal)}"
+    }
+}
+
+fun formatPercent(percent: Double): String {
+    val rounded = roundToTwoDecimals(percent)
+    return if (abs(rounded - rounded.roundToInt()) < 0.005) {
+        "${rounded.roundToInt()}%"
+    } else {
+        "${String.format(java.util.Locale.US, "%.1f", rounded)}%"
+    }
+}
+
+data class RideCommissionBreakdown(
+    val commissionPercent: Double,
+    val commissionAmount: Double,
+    val netEarning: Double
+)
+
+fun calculateRideCommission(fareAmount: Int, commissionPercent: Double): RideCommissionBreakdown {
+    val safePct = commissionPercent.coerceIn(0.0, 90.0)
+    val comm = roundToTwoDecimals(fareAmount * (safePct / 100.0))
+    val net = roundToTwoDecimals((fareAmount - comm).coerceAtLeast(0.0))
+    return RideCommissionBreakdown(
+        commissionPercent = safePct,
+        commissionAmount = comm,
+        netEarning = net
+    )
+}
+
+data class CaptainWalletBreakdown(
+    val captainPhone: String,
+    val cashRideCount: Int = 0,
+    val cashCollected: Double = 0.0,
+    val cashCommission: Double = 0.0,
+    val upiRideCount: Int = 0,
+    val upiCollected: Double = 0.0,
+    val upiCommission: Double = 0.0,
+    val alreadyWithdrawnPaid: Double = 0.0,
+    val pendingWithdrawalAmount: Double = 0.0
+) {
+    val totalRides: Int get() = cashRideCount + upiRideCount
+    val totalCollected: Double get() = roundToTwoDecimals(cashCollected + upiCollected)
+    val totalCommission: Double get() = roundToTwoDecimals(cashCommission + upiCommission)
+    val upiNetEarned: Double get() = roundToTwoDecimals((upiCollected - upiCommission).coerceAtLeast(0.0))
+    val totalNetEarned: Double get() = roundToTwoDecimals((totalCollected - totalCommission).coerceAtLeast(0.0))
+    val withdrawnOrPending: Double get() = roundToTwoDecimals(alreadyWithdrawnPaid + pendingWithdrawalAmount)
+    /**
+     * Exact formula requested:
+     * (Total UPI Net Earnings) - (Total Admin Commission on Cash Rides) - (Already Withdrawn/Pending Amount)
+     */
+    val rawAvailableBalance: Double
+        get() = roundToTwoDecimals(upiNetEarned - cashCommission - withdrawnOrPending)
+    val netAvailableBalance: Double
+        get() = rawAvailableBalance.coerceAtLeast(0.0)
+    val cashCommissionDueToAdmin: Double
+        get() = if (rawAvailableBalance < 0.0) roundToTwoDecimals(-rawAvailableBalance) else 0.0
+}
+

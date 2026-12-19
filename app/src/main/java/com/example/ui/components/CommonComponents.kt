@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.model.PaymentMethod
 import com.example.data.model.RideStatus
 import com.example.data.model.VehicleType
 import com.example.ui.theme.BrandBlack
@@ -229,6 +230,33 @@ fun StatusPill(
             color = fg,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun PaymentMethodBadge(
+    paymentMethod: PaymentMethod,
+    modifier: Modifier = Modifier
+) {
+    val (bg, fg, label) = when (paymentMethod) {
+        PaymentMethod.CASH -> Triple(StatusGreenSoft, StatusGreen, "CASH")
+        PaymentMethod.UPI -> Triple(StatusBlueSoft, StatusBlue, "UPI")
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(6.dp),
+        color = bg
+    ) {
+        Text(
+            text = label,
+            fontFamily = JetBrainsMonoFamily,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 11.sp,
+            color = fg,
+            letterSpacing = 0.6.sp,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
             maxLines = 1
         )
     }

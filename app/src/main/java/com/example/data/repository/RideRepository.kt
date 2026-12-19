@@ -5,9 +5,14 @@ import com.example.data.local.CaptainKycEntity
 import com.example.data.local.CaptainSessionEntity
 import com.example.data.local.FareRateEntity
 import com.example.data.local.HepiTerabelDao
+import com.example.data.local.PlatformSettingsEntity
 import com.example.data.local.RideEntity
 import com.example.data.local.UserEntity
+import com.example.data.local.WithdrawalEntity
+import com.example.data.model.DEFAULT_ADMIN_UPI_ID
+import com.example.data.model.DEFAULT_COMMISSION_PERCENT
 import com.example.data.model.DEFAULT_FARE_RATES
+import com.example.data.model.DEFAULT_MERCHANT_NAME
 import com.example.data.model.DEMO_CAPTAINS
 import com.example.data.model.FareRate
 import com.example.data.model.Landmark
@@ -15,9 +20,11 @@ import com.example.data.model.PaymentMethod
 import com.example.data.model.RideStatus
 import com.example.data.model.UserRole
 import com.example.data.model.VehicleType
+import com.example.data.model.calculateRideCommission
 import com.example.data.model.computeDistanceKm
 import com.example.data.model.generateRideOtp
 import com.example.data.model.generateVehicleNumber
+import com.example.data.model.roundToTwoDecimals
 import com.example.data.remote.CloudSyncState
 import com.example.data.remote.CloudSyncStatus
 import com.example.data.remote.FetchResult
@@ -43,7 +50,10 @@ interface RideRepository {
     val captainSession: Flow<CaptainSessionEntity?>
     val allUsers: Flow<List<UserEntity>>
     val allKycs: Flow<List<CaptainKycEntity>>
+    val allWithdrawals: Flow<List<WithdrawalEntity>>
     val fareRates: Flow<Map<VehicleType, FareRate>>
+    val commissionPercent: Flow<Double>
+    val platformSettings: Flow<PlatformSettingsEntity?>
     val cloudSyncState: StateFlow<CloudSyncState>
 
     suspend fun ensureDefaultsSeeded()
@@ -65,6 +75,26 @@ interface RideRepository {
 
     suspend fun updateFareRate(vehicleType: VehicleType, baseFare: Int, perKmRate: Int)
     suspend fun resetFareRatesToDefault()
+    suspend fun updateCommissionPercent(percent: Double)
+    suspend fun updateUpiSettings(adminUpiId: String, merchantName: String)
+    suspend fun submitRideUpiUtr(rideId: String, utr: String)
+    suspend fun verifyRidePayment(rideId: String)
+
+    // Withdrawals & Payouts
+    suspend fun requestWithdrawal(
+        captainPhone: String,
+        captainName: String,
+        amount: Double,
+        payoutMethod: String,
+        payoutDetails: String,
+        upiId: String,
+        adminCommissionDeducted: Double,
+        upiNetEarnedSnapshot: Double,
+        cashCommissionSnapshot: Double
+    ): WithdrawalEntity
+
+    suspend fun markWithdrawalPaid(withdrawalId: String)
+    suspend fun rejectWithdrawal(withdrawalId: String)
 
     suspend fun bookRide(
         rider: UserEntity,
@@ -78,7 +108,7 @@ interface RideRepository {
     suspend fun acceptRide(rideId: String, captainName: String, captainPhone: String): Boolean
     suspend fun assignDemoCaptain(rideId: String)
     suspend fun startRideWithOtp(rideId: String, enteredOtp: String): Boolean
-    suspend fun completeRide(rideId: String)
+    suspend fun completeRide(rideId: String): Boolean
     suspend fun cancelRide(rideId: String)
     suspend fun rejectRide(rideId: String)
 
@@ -103,6 +133,13 @@ class LocalRoomRideRepository(
     override val captainSession: Flow<CaptainSessionEntity?> = dao.observeCaptainSession()
     override val allUsers: Flow<List<UserEntity>> = dao.observeAllUsers()
     override val allKycs: Flow<List<CaptainKycEntity>> = dao.observeAllKycs()
+    override val allWithdrawals: Flow<List<WithdrawalEntity>> = dao.observeAllWithdrawals()
+
+    override val platformSettings: Flow<PlatformSettingsEntity?> =
+        dao.observePlatformSettings()
+
+    override val commissionPercent: Flow<Double> =
+        platformSettings.map { it?.commissionPercent ?: DEFAULT_COMMISSION_PERCENT }
 
     override val fareRates: Flow<Map<VehicleType, FareRate>> =
         dao.observeFareRates().map { rows ->
@@ -127,6 +164,16 @@ class LocalRoomRideRepository(
             )
         }
         dao.insertFareRatesIfAbsent(defaults)
+
+        if (dao.getPlatformSettings() == null) {
+            dao.upsertPlatformSettings(
+                PlatformSettingsEntity(
+                    id = 1,
+                    commissionPercent = DEFAULT_COMMISSION_PERCENT,
+                    updatedAt = 1L
+                )
+            )
+        }
 
         DEMO_CAPTAINS.forEachIndexed { idx, profile ->
             val existing = dao.getUser(profile.phone)
@@ -267,6 +314,37 @@ class LocalRoomRideRepository(
                     }
                 }
 
+                // Reconcile Platform Settings (/settings/commissionPercent, /settings/adminUpiId, /settings/merchantName)
+                val localSettings = dao.getPlatformSettings() ?: PlatformSettingsEntity(
+                    id = 1,
+                    commissionPercent = DEFAULT_COMMISSION_PERCENT,
+                    adminUpiId = DEFAULT_ADMIN_UPI_ID,
+                    merchantName = DEFAULT_MERCHANT_NAME,
+                    updatedAt = 1L
+                )
+                val remoteSettings = remote.settings
+                when {
+                    remoteSettings == null -> rtdbClient.putAllSettings(localSettings)
+                    remoteSettings.updatedAt >= localSettings.updatedAt -> dao.upsertPlatformSettings(remoteSettings)
+                    else -> rtdbClient.putAllSettings(localSettings)
+                }
+
+                // Reconcile Withdrawals (/withdrawals/{id})
+                val localWithdrawals = dao.getAllWithdrawalsList().associateBy { it.id }
+                val remoteWithdrawalMap = remote.withdrawals.associateBy { it.id }
+                remote.withdrawals.forEach { r ->
+                    val l = localWithdrawals[r.id]
+                    if (l == null || r.updatedAt >= l.updatedAt) {
+                        dao.upsertWithdrawal(r)
+                    }
+                }
+                localWithdrawals.values.forEach { l ->
+                    val r = remoteWithdrawalMap[l.id]
+                    if (r == null || l.updatedAt > r.updatedAt) {
+                        rtdbClient.putWithdrawal(l)
+                    }
+                }
+
                 // Force Offline if active captain is blocked or unverified remotely
                 val activePhone = getActiveSessionPhone()
                 if (activePhone != null) {
@@ -303,6 +381,14 @@ class LocalRoomRideRepository(
 
     private fun pushFareRateAsync(rate: FareRateEntity) {
         syncScope.launch { handleWriteResult(rtdbClient.putFareRate(rate)) }
+    }
+
+    private fun pushSettingsAsync(settings: PlatformSettingsEntity) {
+        syncScope.launch { handleWriteResult(rtdbClient.putAllSettings(settings)) }
+    }
+
+    private fun pushWithdrawalAsync(withdrawal: WithdrawalEntity) {
+        syncScope.launch { handleWriteResult(rtdbClient.putWithdrawal(withdrawal)) }
     }
 
     private fun handleWriteResult(result: FetchResult<Unit>) {
@@ -536,6 +622,111 @@ class LocalRoomRideRepository(
         }
     }
 
+    override suspend fun updateCommissionPercent(percent: Double) {
+        val safePct = roundToTwoDecimals(percent.coerceIn(0.0, 90.0))
+        val existing = dao.getPlatformSettings()
+        val settings = PlatformSettingsEntity(
+            id = 1,
+            commissionPercent = safePct,
+            adminUpiId = existing?.adminUpiId ?: DEFAULT_ADMIN_UPI_ID,
+            merchantName = existing?.merchantName?.ifBlank { DEFAULT_MERCHANT_NAME } ?: DEFAULT_MERCHANT_NAME,
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertPlatformSettings(settings)
+        syncScope.launch { handleWriteResult(rtdbClient.putCommissionSettings(settings)) }
+    }
+
+    override suspend fun updateUpiSettings(adminUpiId: String, merchantName: String) {
+        val existing = dao.getPlatformSettings()
+        val settings = PlatformSettingsEntity(
+            id = 1,
+            commissionPercent = existing?.commissionPercent ?: DEFAULT_COMMISSION_PERCENT,
+            adminUpiId = adminUpiId.trim(),
+            merchantName = merchantName.trim().ifBlank { DEFAULT_MERCHANT_NAME },
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertPlatformSettings(settings)
+        syncScope.launch { handleWriteResult(rtdbClient.putUpiSettings(settings)) }
+    }
+
+    override suspend fun submitRideUpiUtr(rideId: String, utr: String) {
+        val now = System.currentTimeMillis()
+        dao.updateRideUpiUtr(
+            rideId = rideId,
+            utrNumber = utr.trim(),
+            paymentStatus = RideEntity.PAYMENT_STATUS_PENDING,
+            updatedAt = now
+        )
+        dao.getRideById(rideId)?.let { pushRideAsync(it) }
+    }
+
+    override suspend fun verifyRidePayment(rideId: String) {
+        val now = System.currentTimeMillis()
+        dao.updateRidePaymentStatus(
+            rideId = rideId,
+            paymentStatus = RideEntity.PAYMENT_STATUS_PAID,
+            updatedAt = now
+        )
+        dao.getRideById(rideId)?.let { pushRideAsync(it) }
+    }
+
+    override suspend fun requestWithdrawal(
+        captainPhone: String,
+        captainName: String,
+        amount: Double,
+        payoutMethod: String,
+        payoutDetails: String,
+        upiId: String,
+        adminCommissionDeducted: Double,
+        upiNetEarnedSnapshot: Double,
+        cashCommissionSnapshot: Double
+    ): WithdrawalEntity {
+        val now = System.currentTimeMillis()
+        val withdrawal = WithdrawalEntity(
+            id = "WD-${UUID.randomUUID().toString().take(6).uppercase()}",
+            captainPhone = captainPhone,
+            captainName = captainName,
+            amount = roundToTwoDecimals(amount),
+            upiId = upiId.trim(),
+            payoutMethod = payoutMethod,
+            payoutDetails = payoutDetails.trim(),
+            status = WithdrawalEntity.STATUS_PENDING,
+            adminCommissionDeducted = roundToTwoDecimals(adminCommissionDeducted),
+            upiNetEarnedSnapshot = roundToTwoDecimals(upiNetEarnedSnapshot),
+            cashCommissionSnapshot = roundToTwoDecimals(cashCommissionSnapshot),
+            requestedAt = now,
+            processedAt = null,
+            updatedAt = now
+        )
+        dao.upsertWithdrawal(withdrawal)
+        pushWithdrawalAsync(withdrawal)
+        return withdrawal
+    }
+
+    override suspend fun markWithdrawalPaid(withdrawalId: String) {
+        val existing = dao.getWithdrawalById(withdrawalId) ?: return
+        val now = System.currentTimeMillis()
+        val updated = existing.copy(
+            status = WithdrawalEntity.STATUS_PAID,
+            processedAt = now,
+            updatedAt = now
+        )
+        dao.upsertWithdrawal(updated)
+        pushWithdrawalAsync(updated)
+    }
+
+    override suspend fun rejectWithdrawal(withdrawalId: String) {
+        val existing = dao.getWithdrawalById(withdrawalId) ?: return
+        val now = System.currentTimeMillis()
+        val updated = existing.copy(
+            status = WithdrawalEntity.STATUS_REJECTED,
+            processedAt = now,
+            updatedAt = now
+        )
+        dao.upsertWithdrawal(updated)
+        pushWithdrawalAsync(updated)
+    }
+
     private suspend fun currentRateFor(vehicleType: VehicleType): FareRate {
         val row = dao.getFareRate(vehicleType.name)
         return if (row != null) {
@@ -569,6 +760,10 @@ class LocalRoomRideRepository(
             pickupY = pickup.mapY,
             dropoffX = dropoff.mapX,
             dropoffY = dropoff.mapY,
+            pickupLat = pickup.lat,
+            pickupLng = pickup.lng,
+            dropoffLat = dropoff.lat,
+            dropoffLng = dropoff.lng,
             vehicleType = vehicleType.name,
             distanceKm = distanceKm,
             fareAmount = rate.calculateFare(distanceKm),
@@ -612,6 +807,10 @@ class LocalRoomRideRepository(
             pickupY = pickup.mapY,
             dropoffX = dropoff.mapX,
             dropoffY = dropoff.mapY,
+            pickupLat = pickup.lat,
+            pickupLng = pickup.lng,
+            dropoffLat = dropoff.lat,
+            dropoffLng = dropoff.lng,
             vehicleType = vehicleType.name,
             distanceKm = distanceKm,
             fareAmount = rate.calculateFare(distanceKm),
@@ -690,11 +889,21 @@ class LocalRoomRideRepository(
         return false
     }
 
-    override suspend fun completeRide(rideId: String) {
-        val existing = dao.getRideById(rideId) ?: return
-        if (existing.rideStatus() == RideStatus.COMPLETED) return
+    override suspend fun completeRide(rideId: String): Boolean {
+        val existing = dao.getRideById(rideId) ?: return false
+        if (existing.rideStatus() == RideStatus.COMPLETED) return false
+        if (!existing.isPaymentPaid()) return false
         val now = System.currentTimeMillis()
-        dao.updateRideStatus(rideId, RideStatus.COMPLETED.name, now)
+        val commissionPercent = dao.getPlatformSettings()?.commissionPercent ?: DEFAULT_COMMISSION_PERCENT
+        val breakdown = calculateRideCommission(existing.fareAmount, commissionPercent)
+
+        dao.completeRideWithCommission(
+            rideId = rideId,
+            commissionPercent = breakdown.commissionPercent,
+            commissionAmount = breakdown.commissionAmount,
+            netEarning = breakdown.netEarning,
+            updatedAt = now
+        )
         dao.getRideById(rideId)?.let { pushRideAsync(it) }
 
         val captainPhone = existing.captainPhone
@@ -713,6 +922,7 @@ class LocalRoomRideRepository(
                 }
             }
         }
+        return true
     }
 
     override suspend fun cancelRide(rideId: String) {

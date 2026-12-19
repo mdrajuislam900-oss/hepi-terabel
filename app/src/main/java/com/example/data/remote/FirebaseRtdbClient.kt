@@ -2,8 +2,14 @@ package com.example.data.remote
 
 import com.example.data.local.CaptainKycEntity
 import com.example.data.local.FareRateEntity
+import com.example.data.local.PlatformSettingsEntity
 import com.example.data.local.RideEntity
 import com.example.data.local.UserEntity
+import com.example.data.local.WithdrawalEntity
+import com.example.data.model.DEFAULT_ADMIN_UPI_ID
+import com.example.data.model.DEFAULT_COMMISSION_PERCENT
+import com.example.data.model.DEFAULT_MERCHANT_NAME
+import com.example.data.model.PaymentMethod
 import com.example.data.model.RideStatus
 import com.example.data.model.UserRole
 import com.example.data.model.VehicleType
@@ -35,7 +41,9 @@ data class RemoteSnapshot(
     val users: List<UserEntity>,
     val kycs: List<CaptainKycEntity>,
     val rides: List<RideEntity>,
-    val fareRates: List<FareRateEntity>
+    val fareRates: List<FareRateEntity>,
+    val settings: PlatformSettingsEntity?,
+    val withdrawals: List<WithdrawalEntity>
 )
 
 sealed class FetchResult<out T> {
@@ -80,16 +88,28 @@ class FirebaseRtdbClient(
             if (faresResult is FetchResult.PermissionDenied) return@withContext faresResult
             if (faresResult is FetchResult.Failure) return@withContext faresResult
 
+            val settingsResult = getJson("settings")
+            if (settingsResult is FetchResult.PermissionDenied) return@withContext settingsResult
+            if (settingsResult is FetchResult.Failure) return@withContext settingsResult
+
+            val withdrawalsResult = getJson("withdrawals")
+            if (withdrawalsResult is FetchResult.PermissionDenied) return@withContext withdrawalsResult
+            if (withdrawalsResult is FetchResult.Failure) return@withContext withdrawalsResult
+
             val (users, kycs) = parseUsersAndKycs((usersResult as FetchResult.Success).data)
             val rides = parseRides((ridesResult as FetchResult.Success).data)
             val rates = parseFareRates((faresResult as FetchResult.Success).data)
+            val settings = parseSettings((settingsResult as FetchResult.Success).data)
+            val withdrawals = parseWithdrawals((withdrawalsResult as FetchResult.Success).data)
 
             FetchResult.Success(
                 RemoteSnapshot(
                     users = users,
                     kycs = kycs,
                     rides = rides,
-                    fareRates = rates
+                    fareRates = rates,
+                    settings = settings,
+                    withdrawals = withdrawals
                 )
             )
         } catch (e: IOException) {
@@ -129,6 +149,41 @@ class FirebaseRtdbClient(
 
     suspend fun putFareRate(rate: FareRateEntity): FetchResult<Unit> =
         putJson("fares/${rate.vehicleType.lowercase(Locale.US)}", rate.toJson())
+
+    suspend fun putCommissionSettings(settings: PlatformSettingsEntity): FetchResult<Unit> =
+        patchJson(
+            "settings",
+            JSONObject().apply {
+                put("commissionPercent", settings.commissionPercent)
+                put("commissionUpdatedAt", settings.updatedAt)
+                put("updatedAt", settings.updatedAt)
+            }
+        )
+
+    suspend fun putUpiSettings(settings: PlatformSettingsEntity): FetchResult<Unit> =
+        patchJson(
+            "settings",
+            JSONObject().apply {
+                put("adminUpiId", settings.adminUpiId)
+                put("merchantName", settings.merchantName)
+                put("upiUpdatedAt", settings.updatedAt)
+                put("updatedAt", settings.updatedAt)
+            }
+        )
+
+    suspend fun putAllSettings(settings: PlatformSettingsEntity): FetchResult<Unit> =
+        patchJson(
+            "settings",
+            JSONObject().apply {
+                put("commissionPercent", settings.commissionPercent)
+                put("adminUpiId", settings.adminUpiId)
+                put("merchantName", settings.merchantName)
+                put("updatedAt", settings.updatedAt)
+            }
+        )
+
+    suspend fun putWithdrawal(withdrawal: WithdrawalEntity): FetchResult<Unit> =
+        putJson("withdrawals/${withdrawal.id}", withdrawal.toJson())
 
     private fun getJson(path: String): FetchResult<JSONObject?> {
         val request = Request.Builder()
@@ -294,6 +349,10 @@ class FirebaseRtdbClient(
                     pickupY = item.optDouble("pickupY", 0.36).toFloat(),
                     dropoffX = item.optDouble("dropoffX", 0.56).toFloat(),
                     dropoffY = item.optDouble("dropoffY", 0.72).toFloat(),
+                    pickupLat = item.optDouble("pickupLat", 12.9756),
+                    pickupLng = item.optDouble("pickupLng", 77.6066),
+                    dropoffLat = item.optDouble("dropoffLat", 12.9352),
+                    dropoffLng = item.optDouble("dropoffLng", 77.6245),
                     vehicleType = vehicleEnum.name,
                     distanceKm = item.optDouble("distanceKm", 1.5),
                     fareAmount = fare,
@@ -304,6 +363,12 @@ class FirebaseRtdbClient(
                     status = statusEnum.name,
                     createdByRole = item.optString("createdByRole", "RIDER").uppercase(Locale.US),
                     isSimulated = item.optBoolean("isSimulated", false),
+                    commissionPercentApplied = item.optDouble("commissionPercentApplied", 0.0),
+                    commissionAmount = item.optDouble("commissionAmount", 0.0),
+                    netEarning = item.optDouble("netEarning", 0.0),
+                    upiUtrNumber = item.optString("upiUtrNumber", ""),
+                    paymentStatus = item.optString("paymentStatus", RideEntity.PAYMENT_STATUS_PENDING)
+                        .ifBlank { RideEntity.PAYMENT_STATUS_PENDING },
                     createdAt = item.optLong("createdAt", System.currentTimeMillis()),
                     updatedAt = item.optLong("updatedAt", System.currentTimeMillis()),
                     completedAt = if (item.has("completedAt") && !item.isNull("completedAt")) {
@@ -338,6 +403,73 @@ class FirebaseRtdbClient(
                     baseFare = item.optInt("baseFare", 20),
                     perKmRate = perKm,
                     updatedAt = item.optLong("updatedAt", 0L)
+                )
+            )
+        }
+        return list
+    }
+
+    private fun parseSettings(obj: JSONObject?): PlatformSettingsEntity? {
+        if (obj == null) return null
+        val hasAny = obj.has("commissionPercent") || obj.has("adminUpiId") || obj.has("merchantName")
+        if (!hasAny) return null
+        val pct = if (obj.has("commissionPercent")) {
+            obj.optDouble("commissionPercent", DEFAULT_COMMISSION_PERCENT)
+                .takeIf { !it.isNaN() }?.coerceIn(0.0, 90.0) ?: DEFAULT_COMMISSION_PERCENT
+        } else {
+            DEFAULT_COMMISSION_PERCENT
+        }
+        val adminUpi = obj.optString("adminUpiId", DEFAULT_ADMIN_UPI_ID).trim()
+        val merchant = obj.optString("merchantName", DEFAULT_MERCHANT_NAME)
+            .trim()
+            .ifBlank { DEFAULT_MERCHANT_NAME }
+        val updated = maxOf(
+            obj.optLong("commissionUpdatedAt", 0L),
+            obj.optLong("upiUpdatedAt", 0L),
+            obj.optLong("updatedAt", 1L)
+        )
+        return PlatformSettingsEntity(
+            id = 1,
+            commissionPercent = pct,
+            adminUpiId = adminUpi,
+            merchantName = merchant,
+            updatedAt = updated
+        )
+    }
+
+    private fun parseWithdrawals(obj: JSONObject?): List<WithdrawalEntity> {
+        if (obj == null) return emptyList()
+        val list = mutableListOf<WithdrawalEntity>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val item = obj.optJSONObject(key) ?: continue
+            val id = item.optString("id", key).ifBlank { key }
+            val phone = item.optString("captainPhone", item.optString("captainId", ""))
+            val upiFallback = item.optString("upiId", "")
+            val payoutMethod = item.optString("payoutMethod", WithdrawalEntity.METHOD_UPI)
+            val payoutDetails = item.optString("payoutDetails", upiFallback).ifBlank { upiFallback }
+            val timestamp = item.optLong("timestamp", item.optLong("requestedAt", System.currentTimeMillis()))
+            list.add(
+                WithdrawalEntity(
+                    id = id,
+                    captainPhone = phone,
+                    captainName = item.optString("captainName", "Captain"),
+                    amount = item.optDouble("amount", 0.0),
+                    upiId = upiFallback,
+                    payoutMethod = payoutMethod,
+                    payoutDetails = payoutDetails,
+                    status = item.optString("status", WithdrawalEntity.STATUS_PENDING).lowercase(Locale.US),
+                    adminCommissionDeducted = item.optDouble("adminCommissionDeducted", 0.0),
+                    upiNetEarnedSnapshot = item.optDouble("upiNetEarnedSnapshot", 0.0),
+                    cashCommissionSnapshot = item.optDouble("cashCommissionSnapshot", 0.0),
+                    requestedAt = timestamp,
+                    processedAt = if (item.has("processedAt") && !item.isNull("processedAt")) {
+                        item.optLong("processedAt")
+                    } else {
+                        null
+                    },
+                    updatedAt = item.optLong("updatedAt", timestamp)
                 )
             )
         }
@@ -395,7 +527,7 @@ class FirebaseRtdbClient(
         put("fare", fareAmount)
         put("baseFare", baseFare)
         put("distanceCharge", distanceCharge)
-        put("paymentMethod", paymentMethod)
+        put("paymentMethod", if (payment() == PaymentMethod.CASH) "Cash" else "UPI")
         put("otp", otp)
         put("riderName", riderName)
         put("riderPhone", riderPhone)
@@ -408,8 +540,17 @@ class FirebaseRtdbClient(
         put("pickupY", pickupY.toDouble())
         put("dropoffX", dropoffX.toDouble())
         put("dropoffY", dropoffY.toDouble())
+        put("pickupLat", pickupLat)
+        put("pickupLng", pickupLng)
+        put("dropoffLat", dropoffLat)
+        put("dropoffLng", dropoffLng)
         put("createdByRole", createdByRole.lowercase(Locale.US))
         put("isSimulated", isSimulated)
+        put("commissionPercentApplied", commissionPercentApplied)
+        put("commissionAmount", commissionAmount)
+        put("netEarning", netEarning)
+        put("upiUtrNumber", upiUtrNumber)
+        put("paymentStatus", paymentStatus.ifBlank { RideEntity.PAYMENT_STATUS_PENDING })
         put("createdAt", createdAt)
         put("updatedAt", updatedAt)
         put("completedAt", completedAt ?: JSONObject.NULL)
@@ -419,6 +560,25 @@ class FirebaseRtdbClient(
         put("vehicleType", vehicleType.lowercase(Locale.US))
         put("baseFare", baseFare)
         put("perKm", perKmRate)
+        put("updatedAt", updatedAt)
+    }
+
+    private fun WithdrawalEntity.toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("captainId", captainPhone)
+        put("captainPhone", captainPhone)
+        put("captainName", captainName)
+        put("amount", amount)
+        put("upiId", upiId)
+        put("payoutMethod", payoutMethod)
+        put("payoutDetails", payoutDetails.ifBlank { upiId })
+        put("status", status.lowercase(Locale.US))
+        put("adminCommissionDeducted", adminCommissionDeducted)
+        put("upiNetEarnedSnapshot", upiNetEarnedSnapshot)
+        put("cashCommissionSnapshot", cashCommissionSnapshot)
+        put("timestamp", requestedAt)
+        put("requestedAt", requestedAt)
+        put("processedAt", processedAt ?: JSONObject.NULL)
         put("updatedAt", updatedAt)
     }
 
