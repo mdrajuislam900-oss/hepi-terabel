@@ -1,0 +1,6 @@
+{
+  "name": "Hepi Terabel",
+  "description": "Fast, affordable bike taxi, auto, and cab booking app with Rider and Captain modes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

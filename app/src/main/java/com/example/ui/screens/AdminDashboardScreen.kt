@@ -1,0 +1,1365 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.CurrencyRupee
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Route
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SportsMotorsports
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.local.CaptainKycEntity
+import com.example.data.local.RideEntity
+import com.example.data.local.UserEntity
+import com.example.data.model.FareRate
+import com.example.data.model.RideStatus
+import com.example.data.model.UserRole
+import com.example.data.model.VehicleType
+import com.example.data.remote.CloudSyncState
+import com.example.data.remote.CloudSyncStatus
+import com.example.ui.AdminKycFilter
+import com.example.ui.AdminOverviewStats
+import com.example.ui.AdminRideFilter
+import com.example.ui.AdminTab
+import com.example.ui.components.BrandLogoImage
+import com.example.ui.components.MonoBadge
+import com.example.ui.components.RouteTimelineSummary
+import com.example.ui.components.StatusPill
+import com.example.ui.components.formatTimestamp
+import com.example.ui.components.icon
+import com.example.ui.theme.BrandBlack
+import com.example.ui.theme.BrandBlackElevated
+import com.example.ui.theme.BrandMuted
+import com.example.ui.theme.BrandYellow
+import com.example.ui.theme.BrandYellowSoft
+import com.example.ui.theme.OutlineLight
+import com.example.ui.theme.StatusGreen
+import com.example.ui.theme.StatusGreenSoft
+import com.example.ui.theme.StatusRed
+import com.example.ui.theme.StatusRedSoft
+import com.example.ui.theme.SurfaceCard
+import com.example.ui.theme.SurfacePage
+import com.example.ui.theme.SurfaceVariantLight
+import java.util.Locale
+
+@Composable
+fun AdminDashboardScreen(
+    currentTab: AdminTab,
+    stats: AdminOverviewStats,
+    fareRates: Map<VehicleType, FareRate>,
+    allUsers: List<UserEntity>,
+    allKycs: Map<String, CaptainKycEntity>,
+    allRides: List<RideEntity>,
+    rideSearchQuery: String,
+    rideFilter: AdminRideFilter,
+    kycFilter: AdminKycFilter,
+    cloudSyncState: CloudSyncState,
+    onSelectAdminTab: (AdminTab) -> Unit,
+    onUpdateFareRate: (VehicleType, Int, Int) -> Unit,
+    onResetFareRates: () -> Unit,
+    onToggleCaptainBlocked: (String, String, Boolean) -> Unit,
+    onKycFilterSelect: (AdminKycFilter) -> Unit,
+    onApproveCaptainKyc: (String, String) -> Unit,
+    onRejectCaptainKyc: (String, String, String) -> Unit,
+    onRideSearchChange: (String) -> Unit,
+    onRideFilterSelect: (AdminRideFilter) -> Unit,
+    onCancelRide: (String) -> Unit,
+    onSyncNow: () -> Unit,
+    onLogout: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showLogoutDialog by remember { mutableStateOf(false) }
+    var cancelRideTarget by remember { mutableStateOf<RideEntity?>(null) }
+
+    when (currentTab) {
+        AdminTab.OVERVIEW -> AdminOverviewContent(
+            stats = stats,
+            allRides = allRides,
+            pendingKycCount = allKycs.values.count { it.kycStatus == CaptainKycEntity.STATUS_PENDING },
+            cloudSyncState = cloudSyncState,
+            onNavigateTab = onSelectAdminTab,
+            onCancelRideRequest = { cancelRideTarget = it },
+            onSyncNow = onSyncNow,
+            onLogoutClick = { showLogoutDialog = true },
+            modifier = modifier
+        )
+
+        AdminTab.FARES -> AdminFareControlContent(
+            fareRates = fareRates,
+            onUpdateFareRate = onUpdateFareRate,
+            onResetFareRates = onResetFareRates,
+            modifier = modifier
+        )
+
+        AdminTab.KYC -> AdminKycVerificationContent(
+            users = allUsers,
+            kycMap = allKycs,
+            filter = kycFilter,
+            onFilterSelect = onKycFilterSelect,
+            onApproveCaptain = onApproveCaptainKyc,
+            onRejectCaptain = onRejectCaptainKyc,
+            modifier = modifier
+        )
+
+        AdminTab.CAPTAINS -> AdminCaptainsContent(
+            users = allUsers,
+            rides = allRides,
+            onToggleBlocked = onToggleCaptainBlocked,
+            modifier = modifier
+        )
+
+        AdminTab.RIDES -> AdminRidesMonitorContent(
+            rides = allRides,
+            searchQuery = rideSearchQuery,
+            filter = rideFilter,
+            onSearchChange = onRideSearchChange,
+            onFilterSelect = onRideFilterSelect,
+            onCancelRideRequest = { cancelRideTarget = it },
+            modifier = modifier
+        )
+    }
+
+    cancelRideTarget?.let { ride ->
+        AlertDialog(
+            onDismissRequest = { cancelRideTarget = null },
+            containerColor = SurfaceCard,
+            title = {
+                Text("Cancel ride ${ride.id}?", style = MaterialTheme.typography.titleLarge)
+            },
+            text = {
+                Text(
+                    "This will immediately cancel the ride between ${ride.pickupName} and ${ride.dropoffName}.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = BrandMuted
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        cancelRideTarget = null
+                        onCancelRide(ride.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StatusRed,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.testTag("admin_confirm_cancel_ride")
+                ) {
+                    Text("Cancel Ride")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { cancelRideTarget = null }) {
+                    Text("Keep Active", color = BrandBlack)
+                }
+            }
+        )
+    }
+
+    if (showLogoutDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutDialog = false },
+            containerColor = SurfaceCard,
+            title = { Text("Sign out of Admin?", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Text(
+                    "Fare rates, captain approvals, and ride logs stay saved locally.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = BrandMuted
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLogoutDialog = false
+                        onLogout()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BrandBlack,
+                        contentColor = BrandYellow
+                    ),
+                    modifier = Modifier.testTag("admin_confirm_logout")
+                ) {
+                    Text("Sign Out")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutDialog = false }) {
+                    Text("Stay", color = BrandBlack)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AdminOverviewContent(
+    stats: AdminOverviewStats,
+    allRides: List<RideEntity>,
+    pendingKycCount: Int,
+    cloudSyncState: CloudSyncState,
+    onNavigateTab: (AdminTab) -> Unit,
+    onCancelRideRequest: (RideEntity) -> Unit,
+    onSyncNow: () -> Unit,
+    onLogoutClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeRides = allRides.filter {
+        val s = it.rideStatus()
+        s == RideStatus.SEARCHING || s == RideStatus.ACCEPTED || s == RideStatus.IN_PROGRESS
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(SurfacePage),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 600.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Admin Header Card
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(26.dp),
+                color = BrandBlack
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        BrandLogoImage(
+                            size = 42.dp,
+                            cornerRadius = 12.dp,
+                            showSubtleBorder = true
+                        )
+                        Column {
+                            Text(
+                                text = "Hepi Terabel",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "ADMIN PANEL",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BrandYellow,
+                                letterSpacing = 1.sp
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onLogoutClick,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(BrandBlackElevated)
+                            .testTag("admin_logout_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Logout,
+                            contentDescription = "Logout from Admin Panel",
+                            tint = BrandYellow
+                        )
+                    }
+                }
+            }
+
+            // Live Firebase RTDB Connection Status Banner
+            val (syncBg, syncFg, syncIcon) = when (cloudSyncState.status) {
+                CloudSyncStatus.CONNECTED -> Triple(StatusGreenSoft, StatusGreen, Icons.Rounded.CloudDone)
+                CloudSyncStatus.PERMISSION_DENIED -> Triple(StatusRedSoft, StatusRed, Icons.Rounded.CloudOff)
+                CloudSyncStatus.OFFLINE -> Triple(SurfaceVariantLight, BrandMuted, Icons.Rounded.CloudOff)
+                CloudSyncStatus.CONNECTING -> Triple(BrandYellowSoft, BrandBlack, Icons.Rounded.CloudSync)
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = syncBg
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = syncIcon,
+                        contentDescription = cloudSyncState.status.label,
+                        tint = syncFg,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = cloudSyncState.status.label,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = syncFg
+                        )
+                        Text(
+                            text = cloudSyncState.errorDetail ?: "Connected to asia-southeast1 RTDB",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandBlack.copy(alpha = 0.72f),
+                            maxLines = 2
+                        )
+                    }
+                    IconButton(
+                        onClick = onSyncNow,
+                        modifier = Modifier.testTag("admin_sync_now_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Sync now",
+                            tint = syncFg
+                        )
+                    }
+                }
+            }
+
+            // Platform Revenue Hero Card
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = BrandYellow,
+                shadowElevation = 3.dp
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "TOTAL PLATFORM REVENUE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandBlack.copy(alpha = 0.7f),
+                            letterSpacing = 0.9.sp
+                        )
+                        Text(
+                            text = "₹${stats.totalPlatformRevenue}",
+                            style = MaterialTheme.typography.displayLarge,
+                            color = BrandBlack,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "From completed rides across all vehicles",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = BrandBlack.copy(alpha = 0.78f)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(BrandBlack),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CurrencyRupee,
+                            contentDescription = "Platform revenue",
+                            tint = BrandYellow,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+            }
+
+            // 2x2 Summary Stat Grid
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                AdminStatCard(
+                    title = "Total Rides",
+                    value = "${stats.totalRides}",
+                    icon = Icons.Rounded.Route,
+                    modifier = Modifier.weight(1f)
+                )
+                AdminStatCard(
+                    title = "Active / Searching",
+                    value = "${stats.activeOrSearchingRides}",
+                    icon = Icons.Rounded.Radar,
+                    accentYellow = stats.activeOrSearchingRides > 0,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                AdminStatCard(
+                    title = "Total Captains",
+                    value = "${stats.totalCaptains}",
+                    icon = Icons.Rounded.SportsMotorsports,
+                    modifier = Modifier.weight(1f)
+                )
+                AdminStatCard(
+                    title = "Total Riders",
+                    value = "${stats.totalRiders}",
+                    icon = Icons.Rounded.Group,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Quick Management Shortcuts
+            Text(
+                text = "Quick Controls",
+                style = MaterialTheme.typography.titleMedium,
+                color = BrandBlack
+            )
+            QuickNavCard(
+                title = if (pendingKycCount > 0) "KYC Verification ($pendingKycCount pending)" else "KYC Verification",
+                subtitle = "Inspect Aadhaar, DL, RC, Selfie & approve captains",
+                icon = Icons.Rounded.VerifiedUser,
+                onClick = { onNavigateTab(AdminTab.KYC) }
+            )
+            QuickNavCard(
+                title = "Fare Rate Control",
+                subtitle = "Update Base & Per-KM fares for Bike, Auto, and Cab",
+                icon = Icons.Rounded.Tune,
+                onClick = { onNavigateTab(AdminTab.FARES) }
+            )
+            QuickNavCard(
+                title = "Captain Management",
+                subtitle = "Approve or block captains & view total earnings",
+                icon = Icons.Rounded.SportsMotorsports,
+                onClick = { onNavigateTab(AdminTab.CAPTAINS) }
+            )
+            QuickNavCard(
+                title = "All Rides Monitor",
+                subtitle = "Search, filter, or cancel any stuck ride",
+                icon = Icons.Rounded.Route,
+                onClick = { onNavigateTab(AdminTab.RIDES) }
+            )
+
+            // Active / Stuck Rides Quick Cancel List
+            if (activeRides.isNotEmpty()) {
+                Text(
+                    text = "Active Rides (${activeRides.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = BrandBlack
+                )
+                activeRides.take(3).forEach { ride ->
+                    AdminRideMonitorCard(
+                        ride = ride,
+                        onCancelClick = { onCancelRideRequest(ride) }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun AdminStatCard(
+    title: String,
+    value: String,
+    icon: ImageVector,
+    accentYellow: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(20.dp),
+        color = if (accentYellow) BrandYellowSoft else SurfaceCard,
+        shadowElevation = 2.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (accentYellow) BrandYellow else SurfaceVariantLight),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = BrandBlack,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = BrandBlack
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall,
+                color = BrandMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickNavCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = SurfaceCard,
+        shadowElevation = 1.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(BrandBlack),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = BrandYellow,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = BrandBlack
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BrandMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                contentDescription = "Open $title",
+                tint = BrandMuted,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdminFareControlContent(
+    fareRates: Map<VehicleType, FareRate>,
+    onUpdateFareRate: (VehicleType, Int, Int) -> Unit,
+    onResetFareRates: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(SurfacePage),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 600.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Fare Rate Control",
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = BrandBlack
+                )
+                Text(
+                    text = "Synced live to Firebase Realtime Database. Rider fares recalculate immediately.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BrandMuted
+                )
+            }
+
+            VehicleType.entries.forEach { vehicleType ->
+                val currentRate = fareRates[vehicleType] ?: vehicleType.defaultFareRate()
+                VehicleFareEditorCard(
+                    vehicleType = vehicleType,
+                    currentRate = currentRate,
+                    onSave = { base, perKm -> onUpdateFareRate(vehicleType, base, perKm) }
+                )
+            }
+
+            OutlinedButton(
+                onClick = onResetFareRates,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("admin_reset_fares_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.RestartAlt,
+                    contentDescription = null,
+                    tint = BrandBlack,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Reset All to Default Rates",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = BrandBlack
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun VehicleFareEditorCard(
+    vehicleType: VehicleType,
+    currentRate: FareRate,
+    onSave: (Int, Int) -> Unit
+) {
+    var baseText by remember(currentRate.baseFare) { mutableStateOf(currentRate.baseFare.toString()) }
+    var perKmText by remember(currentRate.perKmRate) { mutableStateOf(currentRate.perKmRate.toString()) }
+
+    LaunchedEffect(currentRate.baseFare, currentRate.perKmRate) {
+        baseText = currentRate.baseFare.toString()
+        perKmText = currentRate.perKmRate.toString()
+    }
+
+    val parsedBase = baseText.toIntOrNull() ?: currentRate.baseFare
+    val parsedPerKm = perKmText.toIntOrNull() ?: currentRate.perKmRate
+    val sampleFiveKm = parsedBase + (parsedPerKm * 5)
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = SurfaceCard,
+        shadowElevation = 2.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(BrandYellow),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = vehicleType.icon(),
+                            contentDescription = vehicleType.displayName,
+                            tint = BrandBlack,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = vehicleType.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = BrandBlack
+                        )
+                        Text(
+                            text = "5 km est. = ₹$sampleFiveKm",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandMuted
+                        )
+                    }
+                }
+                MonoBadge(
+                    text = "₹$parsedBase + ₹$parsedPerKm/km",
+                    backgroundColor = BrandYellowSoft,
+                    textColor = BrandBlack
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = baseText,
+                    onValueChange = { baseText = it.filter { c -> c.isDigit() }.take(4) },
+                    label = { Text("Base Fare (₹)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BrandBlack,
+                        unfocusedBorderColor = OutlineLight
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("fare_base_${vehicleType.name.lowercase()}")
+                )
+                OutlinedTextField(
+                    value = perKmText,
+                    onValueChange = { perKmText = it.filter { c -> c.isDigit() }.take(3) },
+                    label = { Text("Per KM (₹)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BrandBlack,
+                        unfocusedBorderColor = OutlineLight
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("fare_perkm_${vehicleType.name.lowercase()}")
+                )
+            }
+
+            Button(
+                onClick = {
+                    val b = baseText.toIntOrNull() ?: currentRate.baseFare
+                    val k = perKmText.toIntOrNull() ?: currentRate.perKmRate
+                    onSave(b, k)
+                },
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BrandBlack,
+                    contentColor = BrandYellow
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("fare_save_${vehicleType.name.lowercase()}")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Save,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Save ${vehicleType.displayName} Rates",
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminCaptainsContent(
+    users: List<UserEntity>,
+    rides: List<RideEntity>,
+    onToggleBlocked: (String, String, Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val captains = users.filter { it.userRole() == UserRole.CAPTAIN }
+    val approvedCount = captains.count { !it.isBlocked }
+    val blockedCount = captains.count { it.isBlocked }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(SurfacePage),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 600.dp)
+                .padding(horizontal = 16.dp)
+        ) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = "Captain Management",
+                style = MaterialTheme.typography.headlineLarge,
+                color = BrandBlack
+            )
+            Text(
+                text = "Blocked captains cannot go Online or accept new ride requests.",
+                style = MaterialTheme.typography.bodySmall,
+                color = BrandMuted
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(shape = RoundedCornerShape(50), color = BrandBlack) {
+                    Text(
+                        text = "${captains.size} Total",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BrandYellow,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+                Surface(shape = RoundedCornerShape(50), color = StatusGreenSoft) {
+                    Text(
+                        text = "$approvedCount Approved",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StatusGreen,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+                Surface(shape = RoundedCornerShape(50), color = StatusRedSoft) {
+                    Text(
+                        text = "$blockedCount Blocked",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StatusRed,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            if (captains.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No registered Captains yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = BrandMuted
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 20.dp)
+                ) {
+                    items(captains, key = { it.phone }) { captain ->
+                        val captainCompleted = rides.filter {
+                            it.rideStatus() == RideStatus.COMPLETED && it.captainPhone == captain.phone
+                        }
+                        val completedSum = captainCompleted.sumOf { it.fareAmount }
+                        val earnings = maxOf(captain.earnings, completedSum)
+                        CaptainManagementCard(
+                            captain = captain,
+                            totalEarnings = earnings,
+                            completedRides = captainCompleted.size,
+                            onToggleBlocked = { blocked ->
+                                onToggleBlocked(captain.phone, captain.name, blocked)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CaptainManagementCard(
+    captain: UserEntity,
+    totalEarnings: Int,
+    completedRides: Int,
+    onToggleBlocked: (Boolean) -> Unit
+) {
+    val isApproved = !captain.isBlocked
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = if (captain.isBlocked) 1.5.dp else 1.dp,
+                color = if (captain.isBlocked) StatusRed.copy(alpha = 0.5f) else OutlineLight,
+                shape = RoundedCornerShape(20.dp)
+            ),
+        shape = RoundedCornerShape(20.dp),
+        color = SurfaceCard,
+        shadowElevation = 2.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(if (isApproved) BrandYellow else StatusRedSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = captain.name.take(1).uppercase(),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = if (isApproved) BrandBlack else StatusRed
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = captain.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = BrandBlack
+                    )
+                    Text(
+                        text = "+91 ${captain.phone}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BrandMuted
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    MonoBadge(
+                        text = captain.vehicleNumber.ifBlank { "No Vehicle Yet" },
+                        backgroundColor = SurfaceVariantLight,
+                        textColor = BrandBlack
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "₹$totalEarnings",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = BrandBlack
+                    )
+                    Text(
+                        text = "$completedRides rides",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BrandMuted
+                    )
+                }
+            }
+
+            HorizontalDivider(color = OutlineLight)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (isApproved) StatusGreenSoft else StatusRedSoft
+                ) {
+                    Text(
+                        text = if (isApproved) "APPROVED" else "BLOCKED",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isApproved) StatusGreen else StatusRed,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (isApproved) "Block" else "Approve",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isApproved) StatusRed else StatusGreen
+                    )
+                    Switch(
+                        checked = isApproved,
+                        onCheckedChange = { checked ->
+                            // checked = true -> Approved (blocked = false)
+                            onToggleBlocked(!checked)
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = BrandBlack,
+                            checkedTrackColor = BrandYellow,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = StatusRed
+                        ),
+                        modifier = Modifier.testTag("captain_approve_switch_${captain.phone}")
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminRidesMonitorContent(
+    rides: List<RideEntity>,
+    searchQuery: String,
+    filter: AdminRideFilter,
+    onSearchChange: (String) -> Unit,
+    onFilterSelect: (AdminRideFilter) -> Unit,
+    onCancelRideRequest: (RideEntity) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val filteredRides = rides.filter { ride ->
+        val matchesStatus = when (filter) {
+            AdminRideFilter.ALL -> true
+            AdminRideFilter.SEARCHING -> ride.rideStatus() == RideStatus.SEARCHING
+            AdminRideFilter.ONGOING ->
+                ride.rideStatus() == RideStatus.ACCEPTED || ride.rideStatus() == RideStatus.IN_PROGRESS
+            AdminRideFilter.COMPLETED -> ride.rideStatus() == RideStatus.COMPLETED
+            AdminRideFilter.CANCELLED -> ride.rideStatus() == RideStatus.CANCELLED
+        }
+        val q = searchQuery.trim().lowercase()
+        val matchesQuery = q.isEmpty() ||
+            ride.id.lowercase().contains(q) ||
+            ride.riderName.lowercase().contains(q) ||
+            (ride.captainName ?: "").lowercase().contains(q) ||
+            ride.pickupName.lowercase().contains(q) ||
+            ride.dropoffName.lowercase().contains(q)
+        matchesStatus && matchesQuery
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(SurfacePage),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 600.dp)
+                .padding(horizontal = 16.dp)
+        ) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = "All Rides Monitor",
+                style = MaterialTheme.typography.headlineLarge,
+                color = BrandBlack
+            )
+            Text(
+                text = "${filteredRides.size} of ${rides.size} ride${if (rides.size == 1) "" else "s"} shown",
+                style = MaterialTheme.typography.bodySmall,
+                color = BrandMuted
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Search Bar
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchChange,
+                placeholder = { Text("Search Rider, Captain, ID, location…") },
+                singleLine = true,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "Search rides",
+                        tint = BrandBlack
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { onSearchChange("") }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search",
+                                tint = BrandMuted
+                            )
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = BrandBlack,
+                    unfocusedBorderColor = OutlineLight,
+                    focusedContainerColor = SurfaceCard,
+                    unfocusedContainerColor = SurfaceCard
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_rides_search_input")
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Scrollable Filter Chips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AdminRideFilter.entries.forEach { option ->
+                    val selected = filter == option
+                    Surface(
+                        onClick = { onFilterSelect(option) },
+                        shape = RoundedCornerShape(50),
+                        color = if (selected) BrandBlack else SurfaceCard,
+                        modifier = Modifier
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) BrandBlack else OutlineLight,
+                                shape = RoundedCornerShape(50)
+                            )
+                            .testTag("admin_ride_filter_${option.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) BrandYellow else BrandBlack,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (filteredRides.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No rides match this filter.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = BrandMuted
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 20.dp)
+                ) {
+                    items(filteredRides, key = { it.id }) { ride ->
+                        AdminRideMonitorCard(
+                            ride = ride,
+                            onCancelClick = { onCancelRideRequest(ride) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminRideMonitorCard(
+    ride: RideEntity,
+    onCancelClick: () -> Unit
+) {
+    val canCancel = ride.rideStatus() == RideStatus.SEARCHING ||
+        ride.rideStatus() == RideStatus.ACCEPTED ||
+        ride.rideStatus() == RideStatus.IN_PROGRESS
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = if (canCancel) 1.5.dp else 1.dp,
+                color = if (canCancel) BrandYellow else OutlineLight,
+                shape = RoundedCornerShape(20.dp)
+            ),
+        shape = RoundedCornerShape(20.dp),
+        color = SurfaceCard,
+        shadowElevation = 2.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MonoBadge(
+                        text = ride.id,
+                        backgroundColor = BrandBlack,
+                        textColor = BrandYellow
+                    )
+                    Text(
+                        text = ride.vehicle().displayName,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = BrandBlack
+                    )
+                }
+                StatusPill(status = ride.rideStatus())
+            }
+
+            RouteTimelineSummary(
+                pickup = ride.pickupName,
+                dropoff = ride.dropoffName
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text("RIDER", style = MaterialTheme.typography.labelSmall, color = BrandMuted)
+                    Text(
+                        text = ride.riderName,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = BrandBlack
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("CAPTAIN", style = MaterialTheme.typography.labelSmall, color = BrandMuted)
+                    Text(
+                        text = ride.captainName ?: "Unassigned",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (ride.captainName != null) BrandBlack else BrandMuted
+                    )
+                }
+            }
+
+            HorizontalDivider(color = OutlineLight)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "₹${ride.fareAmount} · ${String.format(Locale.US, "%.1f km", ride.distanceKm)} · ${ride.payment().label}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = BrandBlack
+                    )
+                    Text(
+                        text = formatTimestamp(ride.createdAt),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BrandMuted
+                    )
+                }
+
+                if (canCancel) {
+                    OutlinedButton(
+                        onClick = onCancelClick,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("admin_cancel_ride_${ride.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Cancel,
+                            contentDescription = "Cancel ride",
+                            tint = StatusRed,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Cancel",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = StatusRed
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

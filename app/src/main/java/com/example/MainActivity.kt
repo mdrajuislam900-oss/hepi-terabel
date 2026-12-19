@@ -1,0 +1,449 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.SportsMotorsports
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.SportsMotorsports
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.local.AppDatabase
+import com.example.data.local.CaptainKycEntity
+import com.example.data.model.UserRole
+import com.example.data.repository.LocalRoomRideRepository
+import com.example.ui.AdminTab
+import com.example.ui.HepiTerabelViewModel
+import com.example.ui.MainTab
+import com.example.ui.screens.AdminDashboardScreen
+import com.example.ui.screens.CaptainDashboardScreen
+import com.example.ui.screens.CaptainKycScreen
+import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.RiderDashboardScreen
+import com.example.ui.screens.RidesHistoryScreen
+import com.example.ui.theme.BrandBlack
+import com.example.ui.theme.BrandMuted
+import com.example.ui.theme.BrandYellow
+import com.example.ui.theme.HepiTerabelTheme
+import com.example.ui.theme.SurfaceCard
+import com.example.ui.theme.SurfacePage
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
+
+        val db = AppDatabase.getInstance(applicationContext)
+        val repository = LocalRoomRideRepository(applicationContext, db.hepiTerabelDao())
+
+        setContent {
+            HepiTerabelTheme {
+                val vm: HepiTerabelViewModel = viewModel(
+                    factory = HepiTerabelViewModel.Factory(repository)
+                )
+                HepiTerabelApp(viewModel = vm)
+            }
+        }
+    }
+}
+
+private data class NavDestination<T>(
+    val tab: T,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+)
+
+private val ADMIN_NAV_DESTINATIONS = listOf(
+    NavDestination(
+        tab = AdminTab.OVERVIEW,
+        label = "Overview",
+        selectedIcon = Icons.Rounded.Dashboard,
+        unselectedIcon = Icons.Outlined.Dashboard,
+        testTag = "admin_nav_overview"
+    ),
+    NavDestination(
+        tab = AdminTab.FARES,
+        label = "Fares",
+        selectedIcon = Icons.Rounded.Tune,
+        unselectedIcon = Icons.Outlined.Tune,
+        testTag = "admin_nav_fares"
+    ),
+    NavDestination(
+        tab = AdminTab.KYC,
+        label = "KYC",
+        selectedIcon = Icons.Rounded.VerifiedUser,
+        unselectedIcon = Icons.Outlined.VerifiedUser,
+        testTag = "admin_nav_kyc"
+    ),
+    NavDestination(
+        tab = AdminTab.CAPTAINS,
+        label = "Captains",
+        selectedIcon = Icons.Rounded.SportsMotorsports,
+        unselectedIcon = Icons.Outlined.SportsMotorsports,
+        testTag = "admin_nav_captains"
+    ),
+    NavDestination(
+        tab = AdminTab.RIDES,
+        label = "Rides",
+        selectedIcon = Icons.Rounded.ReceiptLong,
+        unselectedIcon = Icons.Outlined.ReceiptLong,
+        testTag = "admin_nav_rides"
+    )
+)
+
+@Composable
+private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(Unit) {
+        viewModel.messages.collect { message ->
+            snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    if (!uiState.isInitialized) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(BrandYellow),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(color = BrandBlack)
+        }
+        return
+    }
+
+    val currentUser = uiState.currentUser
+    if (currentUser == null) {
+        Scaffold(
+            containerColor = SurfacePage,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            contentWindowInsets = WindowInsets(0, 0, 0, 0)
+        ) { innerPadding ->
+            LoginScreen(
+                draft = uiState.loginDraft,
+                onNameChange = viewModel::updateLoginName,
+                onPhoneChange = viewModel::updateLoginPhone,
+                onRoleSelect = viewModel::updateLoginRole,
+                onSendOtp = viewModel::proceedToOtp,
+                onOtpChange = viewModel::updateLoginOtp,
+                onVerifyOtp = viewModel::verifyOtpAndLogin,
+                onBackToCredentials = viewModel::backToCredentials,
+                onAdminIdChange = viewModel::updateAdminId,
+                onAdminPasswordChange = viewModel::updateAdminPassword,
+                onAdminSignIn = viewModel::loginAsAdmin,
+                onDismissAdminModal = viewModel::dismissAdminModal,
+                modifier = Modifier.padding(innerPadding)
+            )
+        }
+        return
+    }
+
+    // Dedicated Admin Panel Navigation Shell
+    if (currentUser.userRole() == UserRole.ADMIN) {
+        if (uiState.adminTab != AdminTab.OVERVIEW) {
+            BackHandler { viewModel.selectAdminTab(AdminTab.OVERVIEW) }
+        }
+        Scaffold(
+            containerColor = SurfacePage,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                NavigationBar(
+                    containerColor = SurfaceCard,
+                    tonalElevation = 6.dp,
+                    windowInsets = WindowInsets.navigationBars
+                ) {
+                    ADMIN_NAV_DESTINATIONS.forEach { destination ->
+                        val selected = uiState.adminTab == destination.tab
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { viewModel.selectAdminTab(destination.tab) },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) destination.selectedIcon else destination.unselectedIcon,
+                                    contentDescription = destination.label
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = destination.label,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = BrandBlack,
+                                selectedTextColor = BrandBlack,
+                                indicatorColor = BrandYellow,
+                                unselectedIconColor = BrandMuted,
+                                unselectedTextColor = BrandMuted
+                            ),
+                            modifier = Modifier.testTag(destination.testTag)
+                        )
+                    }
+                }
+            }
+        ) { innerPadding ->
+            AnimatedContent(
+                targetState = uiState.adminTab,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                label = "admin_tab_content",
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) { adminTab ->
+                AdminDashboardScreen(
+                    currentTab = adminTab,
+                    stats = uiState.adminStats,
+                    fareRates = uiState.fareRates,
+                    allUsers = uiState.allUsers,
+                    allKycs = uiState.allKycs,
+                    allRides = uiState.allRides,
+                    rideSearchQuery = uiState.adminRideSearchQuery,
+                    rideFilter = uiState.adminRideFilter,
+                    kycFilter = uiState.adminKycFilter,
+                    cloudSyncState = uiState.cloudSyncState,
+                    onSelectAdminTab = viewModel::selectAdminTab,
+                    onUpdateFareRate = viewModel::updateFareRate,
+                    onResetFareRates = viewModel::resetFareRates,
+                    onToggleCaptainBlocked = viewModel::toggleCaptainBlocked,
+                    onKycFilterSelect = viewModel::selectAdminKycFilter,
+                    onApproveCaptainKyc = viewModel::approveCaptainKyc,
+                    onRejectCaptainKyc = viewModel::rejectCaptainKyc,
+                    onRideSearchChange = viewModel::updateAdminRideSearch,
+                    onRideFilterSelect = viewModel::selectAdminRideFilter,
+                    onCancelRide = viewModel::adminCancelRide,
+                    onSyncNow = viewModel::syncNow,
+                    onLogout = viewModel::logout
+                )
+            }
+        }
+        return
+    }
+
+    val navDestinations = listOf(
+        NavDestination(
+            tab = MainTab.HOME,
+            label = stringResource(R.string.nav_home),
+            selectedIcon = Icons.Rounded.Home,
+            unselectedIcon = Icons.Outlined.Home,
+            testTag = "nav_home"
+        ),
+        NavDestination(
+            tab = MainTab.RIDES,
+            label = stringResource(R.string.nav_rides),
+            selectedIcon = Icons.Rounded.ReceiptLong,
+            unselectedIcon = Icons.Outlined.ReceiptLong,
+            testTag = "nav_rides"
+        ),
+        NavDestination(
+            tab = MainTab.PROFILE,
+            label = stringResource(R.string.nav_profile),
+            selectedIcon = Icons.Rounded.Person,
+            unselectedIcon = Icons.Outlined.Person,
+            testTag = "nav_profile"
+        )
+    )
+
+    // Back press on secondary tabs returns cleanly to Home
+    if (uiState.currentTab != MainTab.HOME) {
+        BackHandler { viewModel.selectTab(MainTab.HOME) }
+    }
+
+    Scaffold(
+        containerColor = SurfacePage,
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            NavigationBar(
+                containerColor = SurfaceCard,
+                tonalElevation = 6.dp,
+                windowInsets = WindowInsets.navigationBars
+            ) {
+                navDestinations.forEach { destination ->
+                    val selected = uiState.currentTab == destination.tab
+                    NavigationBarItem(
+                        selected = selected,
+                        onClick = { viewModel.selectTab(destination.tab) },
+                        icon = {
+                            Icon(
+                                imageVector = if (selected) destination.selectedIcon else destination.unselectedIcon,
+                                contentDescription = destination.label
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = destination.label,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = BrandBlack,
+                            selectedTextColor = BrandBlack,
+                            indicatorColor = BrandYellow,
+                            unselectedIconColor = BrandMuted,
+                            unselectedTextColor = BrandMuted
+                        ),
+                        modifier = Modifier.testTag(destination.testTag)
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        AnimatedContent(
+            targetState = Pair(uiState.currentTab, currentUser.userRole()),
+            transitionSpec = {
+                fadeIn(tween(200)) togetherWith fadeOut(tween(150))
+            },
+            label = "main_tab_content",
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) { (tab, role) ->
+            when (tab) {
+                MainTab.HOME -> {
+                    if (role == UserRole.RIDER) {
+                        RiderDashboardScreen(
+                            bookingDraft = uiState.bookingDraft,
+                            fareRates = uiState.fareRates,
+                            activeRide = uiState.activeRide,
+                            onPickupChange = viewModel::updatePickup,
+                            onDropoffChange = viewModel::updateDropoff,
+                            onActiveFieldChange = viewModel::setActiveLocationField,
+                            onPickLandmark = viewModel::pickLandmark,
+                            onSwapLocations = viewModel::swapLocations,
+                            onSelectVehicle = viewModel::selectVehicle,
+                            onSelectPayment = viewModel::selectPaymentMethod,
+                            onBookRide = viewModel::bookRide,
+                            onMatchDemoCaptain = viewModel::matchDemoCaptainNow,
+                            onSwitchToCaptain = viewModel::switchToCaptainAndGoOnline,
+                            onCancelRide = viewModel::cancelRide,
+                            onCompleteRide = { id, fare -> viewModel.completeRide(id, fare, isCaptain = false) },
+                            onCallCaptain = viewModel::notifyPhoneAction
+                        )
+                    } else {
+                        val captainKyc = uiState.currentCaptainKyc
+                        val isKycApproved = captainKyc?.kycStatus == CaptainKycEntity.STATUS_APPROVED
+                        if (!isKycApproved) {
+                            CaptainKycScreen(
+                                user = currentUser,
+                                existingKyc = captainKyc,
+                                onSaveDraft = viewModel::saveCaptainKycDraft,
+                                onSubmitKyc = viewModel::submitCaptainKyc,
+                                onSyncNow = viewModel::syncNow,
+                                onSwitchToRider = { viewModel.switchRole(UserRole.RIDER) }
+                            )
+                        } else {
+                            CaptainDashboardScreen(
+                                isOnline = uiState.captainSession.isOnline,
+                                isBlocked = currentUser.isBlocked,
+                                stats = uiState.captainStats,
+                                activeRide = uiState.activeRide,
+                                incomingRequests = uiState.searchingRides,
+                                otpInput = uiState.captainOtpInput,
+                                otpError = uiState.captainOtpError,
+                                onToggleOnline = viewModel::toggleCaptainOnline,
+                                onSwitchToRider = { viewModel.switchRole(UserRole.RIDER) },
+                                onAcceptRide = viewModel::acceptRide,
+                                onRejectRide = viewModel::rejectRide,
+                                onOtpChange = viewModel::updateCaptainOtpInput,
+                                onStartRideWithOtp = viewModel::verifyOtpAndStartRide,
+                                onCompleteRide = { id, fare -> viewModel.completeRide(id, fare, isCaptain = true) },
+                                onCancelRide = viewModel::cancelRide,
+                                onCreateDemoRequest = viewModel::simulateIncomingRequest,
+                                onCallRider = viewModel::notifyPhoneAction
+                            )
+                        }
+                    }
+                }
+
+                MainTab.RIDES -> {
+                    RidesHistoryScreen(
+                        rides = uiState.allRides,
+                        filter = uiState.rideFilter,
+                        selectedReceiptRide = uiState.selectedReceiptRide,
+                        onFilterSelect = viewModel::selectRideFilter,
+                        onRideClick = viewModel::openReceipt,
+                        onDismissReceipt = { viewModel.openReceipt(null) },
+                        onBookRideClick = {
+                            viewModel.switchRole(UserRole.RIDER)
+                            viewModel.selectTab(MainTab.HOME)
+                        }
+                    )
+                }
+
+                MainTab.PROFILE -> {
+                    ProfileScreen(
+                        user = currentUser,
+                        allRides = uiState.allRides,
+                        cloudSyncState = uiState.cloudSyncState,
+                        onSwitchRole = viewModel::switchRole,
+                        onSelectDefaultPayment = viewModel::selectPaymentMethod,
+                        onSyncNow = viewModel::syncNow,
+                        onLogout = viewModel::logout
+                    )
+                }
+            }
+        }
+    }
+}

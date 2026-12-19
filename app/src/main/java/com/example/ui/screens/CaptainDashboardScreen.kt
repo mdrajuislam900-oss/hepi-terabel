@@ -1,0 +1,928 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddCircleOutline
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CurrencyRupee
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Route
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.TwoWheeler
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.data.local.RideEntity
+import com.example.data.model.RideStatus
+import com.example.ui.CaptainDashboardStats
+import com.example.ui.components.BrandLogoMark
+import com.example.ui.components.MonoBadge
+import com.example.ui.components.RouteTimelineSummary
+import com.example.ui.components.StatusPill
+import com.example.ui.components.formatOnlineDuration
+import com.example.ui.components.icon
+import com.example.ui.theme.BrandBlack
+import com.example.ui.theme.BrandBlackElevated
+import com.example.ui.theme.BrandMuted
+import com.example.ui.theme.BrandYellow
+import com.example.ui.theme.BrandYellowSoft
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.OutlineLight
+import com.example.ui.theme.StatusGreen
+import com.example.ui.theme.StatusGreenSoft
+import com.example.ui.theme.StatusRed
+import com.example.ui.theme.StatusRedSoft
+import com.example.ui.theme.SurfaceCard
+import com.example.ui.theme.SurfacePage
+import com.example.ui.theme.SurfaceVariantLight
+import java.util.Locale
+
+@Composable
+fun CaptainDashboardScreen(
+    isOnline: Boolean,
+    isBlocked: Boolean,
+    stats: CaptainDashboardStats,
+    activeRide: RideEntity?,
+    incomingRequests: List<RideEntity>,
+    otpInput: String,
+    otpError: String?,
+    onToggleOnline: (Boolean) -> Unit,
+    onSwitchToRider: () -> Unit,
+    onAcceptRide: (String) -> Unit,
+    onRejectRide: (String) -> Unit,
+    onOtpChange: (String) -> Unit,
+    onStartRideWithOtp: (String) -> Unit,
+    onCompleteRide: (String, Int) -> Unit,
+    onCancelRide: (String) -> Unit,
+    onCreateDemoRequest: () -> Unit,
+    onCallRider: (String, String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var cancelTargetId by remember { mutableStateOf<String?>(null) }
+
+    val statusDotColor by animateColorAsState(
+        targetValue = if (isOnline) StatusGreen else BrandMuted,
+        animationSpec = tween(250),
+        label = "online_dot"
+    )
+
+    val captainActiveRide = activeRide?.takeIf {
+        it.rideStatus() == RideStatus.ACCEPTED || it.rideStatus() == RideStatus.IN_PROGRESS
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(SurfacePage),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 600.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Bold Black Header with Prominent Online / Offline Toggle
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(26.dp),
+                color = BrandBlack
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BrandLogoMark(darkText = false, compact = true)
+
+                        Surface(
+                            onClick = onSwitchToRider,
+                            shape = RoundedCornerShape(50),
+                            color = BrandBlackElevated,
+                            modifier = Modifier.testTag("captain_switch_rider_chip")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.TwoWheeler,
+                                    contentDescription = "Switch to Rider mode",
+                                    tint = BrandYellow,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Rider",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+
+                    // Prominent Online / Offline Switch Row
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = BrandBlackElevated
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(statusDotColor)
+                                )
+                                Column {
+                                    Text(
+                                        text = if (isOnline) "You are ONLINE" else "You are OFFLINE",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (isOnline) BrandYellow else Color.White
+                                    )
+                                    Text(
+                                        text = if (isOnline) "Accepting nearby rides" else "Switch on to earn today",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.65f)
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = isOnline && !isBlocked,
+                                enabled = !isBlocked,
+                                onCheckedChange = onToggleOnline,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = BrandBlack,
+                                    checkedTrackColor = BrandYellow,
+                                    uncheckedThumbColor = Color.White,
+                                    uncheckedTrackColor = BrandMuted
+                                ),
+                                modifier = Modifier.testTag("captain_online_switch")
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Today's Summary Cards Row
+            Text(
+                text = "Today's Summary",
+                style = MaterialTheme.typography.titleMedium,
+                color = BrandBlack
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SummaryStatCard(
+                    label = "Earnings",
+                    value = "₹${stats.totalEarningsToday}",
+                    icon = Icons.Rounded.CurrencyRupee,
+                    highlight = true,
+                    modifier = Modifier.weight(1f)
+                )
+                SummaryStatCard(
+                    label = "Rides",
+                    value = "${stats.completedRidesToday}",
+                    icon = Icons.Rounded.Route,
+                    highlight = false,
+                    modifier = Modifier.weight(1f)
+                )
+                SummaryStatCard(
+                    label = "Online",
+                    value = formatOnlineDuration(stats.onlineMillisToday),
+                    icon = Icons.Rounded.Schedule,
+                    highlight = false,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Body Content based on Blocked / Online / Active Ride / Incoming Requests
+            when {
+                isBlocked -> {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.5.dp, StatusRed.copy(alpha = 0.5f), RoundedCornerShape(24.dp)),
+                        shape = RoundedCornerShape(24.dp),
+                        color = StatusRedSoft
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(60.dp)
+                                    .clip(CircleShape)
+                                    .background(StatusRed.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Block,
+                                    contentDescription = "Captain account blocked",
+                                    tint = StatusRed,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                            Text(
+                                text = "Account Blocked by Admin",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = StatusRed,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = "You cannot go Online or accept rides until an Admin approves your account again.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = BrandBlack.copy(alpha = 0.8f),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+
+                captainActiveRide != null -> {
+                    CaptainActiveRideCard(
+                        ride = captainActiveRide,
+                        otpInput = otpInput,
+                        otpError = otpError,
+                        onOtpChange = onOtpChange,
+                        onStartRide = { onStartRideWithOtp(captainActiveRide.id) },
+                        onCompleteRide = {
+                            onCompleteRide(captainActiveRide.id, captainActiveRide.fareAmount)
+                        },
+                        onCancelRide = { cancelTargetId = captainActiveRide.id },
+                        onCallRider = {
+                            onCallRider(captainActiveRide.riderName, captainActiveRide.riderPhone)
+                        }
+                    )
+                }
+
+                !isOnline -> {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(24.dp),
+                        color = SurfaceCard,
+                        shadowElevation = 2.dp
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(26.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(SurfaceVariantLight),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PowerSettingsNew,
+                                    contentDescription = "Offline status",
+                                    tint = BrandMuted,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.captain_offline_title),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = BrandBlack,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = stringResource(R.string.captain_offline_desc),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = BrandMuted,
+                                textAlign = TextAlign.Center
+                            )
+                            Button(
+                                onClick = { onToggleOnline(true) },
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = BrandYellow,
+                                    contentColor = BrandBlack
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("go_online_button")
+                            ) {
+                                Text(
+                                    text = "Go Online Now",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
+                    }
+                }
+
+                incomingRequests.isNotEmpty() -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Incoming Ride Requests (${incomingRequests.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = BrandBlack
+                        )
+                    }
+
+                    incomingRequests.forEach { request ->
+                        IncomingRequestCard(
+                            ride = request,
+                            onAccept = { onAcceptRide(request.id) },
+                            onReject = { onRejectRide(request.id) }
+                        )
+                    }
+                }
+
+                else -> {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(24.dp),
+                        color = SurfaceCard,
+                        shadowElevation = 2.dp
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(26.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(BrandYellowSoft),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.TwoWheeler,
+                                    contentDescription = "Scanning for requests",
+                                    tint = BrandBlack,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.captain_waiting_title),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = BrandBlack,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = stringResource(R.string.captain_waiting_desc),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = BrandMuted,
+                                textAlign = TextAlign.Center
+                            )
+                            OutlinedButton(
+                                onClick = onCreateDemoRequest,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("simulate_request_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AddCircleOutline,
+                                    contentDescription = null,
+                                    tint = BrandBlack,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Simulate Incoming Request",
+                                    color = BrandBlack,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+    }
+
+    cancelTargetId?.let { targetId ->
+        AlertDialog(
+            onDismissRequest = { cancelTargetId = null },
+            containerColor = SurfaceCard,
+            title = { Text("Cancel active ride?", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Text(
+                    "The ride will be moved to Ride History as Cancelled.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = BrandMuted
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        cancelTargetId = null
+                        onCancelRide(targetId)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StatusRed,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Cancel Ride")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { cancelTargetId = null }) {
+                    Text("Keep", color = BrandBlack)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SummaryStatCard(
+    label: String,
+    value: String,
+    icon: ImageVector,
+    highlight: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(20.dp),
+        color = if (highlight) BrandYellow else SurfaceCard,
+        shadowElevation = if (highlight) 3.dp else 1.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (highlight) BrandBlack else SurfaceVariantLight),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = if (highlight) BrandYellow else BrandBlack,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = BrandBlack,
+                maxLines = 1
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (highlight) BrandBlack.copy(alpha = 0.78f) else BrandMuted,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun IncomingRequestCard(
+    ride: RideEntity,
+    onAccept: () -> Unit,
+    onReject: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(2.dp, BrandYellow, RoundedCornerShape(24.dp)),
+        shape = RoundedCornerShape(24.dp),
+        color = SurfaceCard,
+        shadowElevation = 4.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = BrandYellow
+                ) {
+                    Text(
+                        text = if (ride.isSimulated) "NEARBY REQUEST" else "LIVE RIDER REQUEST",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = BrandBlack,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+                Text(
+                    text = "₹${ride.fareAmount}",
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = BrandBlack
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SurfaceVariantLight),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = ride.vehicle().icon(),
+                        contentDescription = ride.vehicle().displayName,
+                        tint = BrandBlack,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${ride.vehicle().displayName} · ${String.format(Locale.US, "%.1f km", ride.distanceKm)}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = BrandBlack
+                    )
+                    Text(
+                        text = "Rider: ${ride.riderName} · ${ride.payment().label}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BrandMuted
+                    )
+                }
+            }
+
+            RouteTimelineSummary(
+                pickup = ride.pickupName,
+                dropoff = ride.dropoffName
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onReject,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("reject_ride_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = null,
+                        tint = StatusRed,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.btn_reject_ride),
+                        color = StatusRed,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+
+                Button(
+                    onClick = onAccept,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BrandBlack,
+                        contentColor = BrandYellow
+                    ),
+                    modifier = Modifier
+                        .weight(1.4f)
+                        .height(50.dp)
+                        .testTag("accept_ride_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.btn_accept_ride),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CaptainActiveRideCard(
+    ride: RideEntity,
+    otpInput: String,
+    otpError: String?,
+    onOtpChange: (String) -> Unit,
+    onStartRide: () -> Unit,
+    onCompleteRide: () -> Unit,
+    onCancelRide: () -> Unit,
+    onCallRider: () -> Unit
+) {
+    val isInProgress = ride.rideStatus() == RideStatus.IN_PROGRESS
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = SurfaceCard,
+        shadowElevation = 3.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StatusPill(status = ride.rideStatus())
+                Text(
+                    text = "₹${ride.fareAmount} · ${ride.payment().label}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = BrandBlack
+                )
+            }
+
+            // Rider Contact Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(BrandYellow),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = ride.riderName.take(1).uppercase(),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = BrandBlack
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = ride.riderName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = BrandBlack
+                    )
+                    Text(
+                        text = "${ride.vehicle().displayName} · ${String.format(Locale.US, "%.1f km", ride.distanceKm)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BrandMuted
+                    )
+                }
+                IconButton(
+                    onClick = onCallRider,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(StatusGreenSoft)
+                        .testTag("captain_call_rider_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Call,
+                        contentDescription = "Call Rider",
+                        tint = StatusGreen
+                    )
+                }
+            }
+
+            RouteTimelineSummary(
+                pickup = ride.pickupName,
+                dropoff = ride.dropoffName
+            )
+
+            if (!isInProgress) {
+                // Ask Captain for Rider's 4-digit OTP to Start Ride
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = BrandYellowSoft
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Enter Rider's 4-digit Start OTP",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = BrandBlack
+                            )
+                            if (ride.isSimulated) {
+                                MonoBadge(
+                                    text = "OTP: ${ride.otp}",
+                                    backgroundColor = BrandBlack,
+                                    textColor = BrandYellow
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = otpInput,
+                            onValueChange = onOtpChange,
+                            placeholder = {
+                                Text(
+                                    text = "● ● ● ●",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center,
+                                    color = OutlineLight
+                                )
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            textStyle = MaterialTheme.typography.headlineMedium.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                letterSpacing = 12.sp,
+                                textAlign = TextAlign.Center,
+                                color = BrandBlack
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = BrandBlack,
+                                unfocusedBorderColor = OutlineLight,
+                                focusedContainerColor = SurfaceCard,
+                                unfocusedContainerColor = SurfaceCard
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("captain_otp_input")
+                        )
+
+                        otpError?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StatusRed,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        Button(
+                            onClick = onStartRide,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BrandBlack,
+                                contentColor = BrandYellow
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("captain_start_ride_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.LockOpen,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.btn_start_ride),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Ride Started -> Complete Ride button adds fare to Today's Earnings
+                Button(
+                    onClick = onCompleteRide,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BrandYellow,
+                        contentColor = BrandBlack
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .testTag("captain_complete_ride_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "${stringResource(R.string.btn_complete_ride)}  ·  +₹${ride.fareAmount}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+
+            TextButton(
+                onClick = onCancelRide,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .testTag("captain_cancel_ride_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.btn_cancel_ride),
+                    color = StatusRed,
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+        }
+    }
+}

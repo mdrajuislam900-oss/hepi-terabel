@@ -1,0 +1,35 @@
+<resources>
+    <string name="app_name">Hepi Terabel</string>
+    <string name="brand_tagline">Fast rides. Fair fares. Every turn.</string>
+    <string name="login_subtitle">Enter your name and mobile number to hop in or earn on the road.</string>
+    <string name="role_rider_title">Rider</string>
+    <string name="role_rider_subtitle">Book a Ride</string>
+    <string name="role_captain_title">Captain</string>
+    <string name="role_captain_subtitle">Drive &amp; Earn</string>
+    <string name="otp_demo_hint">Demo mode: enter any 4 digits to continue</string>
+    <string name="btn_send_otp">Send OTP</string>
+    <string name="btn_verify_login">Verify &amp; Continue</string>
+    <string name="btn_change_number">Edit details</string>
+    <string name="pickup_label">Pickup Location</string>
+    <string name="dropoff_label">Drop-off Location</string>
+    <string name="swap_locations_desc">Swap pickup and drop-off locations</string>
+    <string name="searching_title">Searching for nearby Captains…</string>
+    <string name="searching_subtitle">Hang tight! Sharing your pickup &amp; fare with nearby vehicles.</string>
+    <string name="btn_book_ride">Book Ride</string>
+    <string name="btn_cancel_ride">Cancel Ride</string>
+    <string name="btn_mark_completed">Mark Ride Completed</string>
+    <string name="btn_accept_ride">Accept</string>
+    <string name="btn_reject_ride">Reject</string>
+    <string name="btn_start_ride">Start Ride</string>
+    <string name="btn_complete_ride">Complete Ride</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_rides">Rides</string>
+    <string name="nav_profile">Profile</string>
+    <string name="empty_rides_title">No rides yet</string>
+    <string name="empty_rides_desc">Your completed and cancelled rides will show up here with full fare receipts.</string>
+    <string name="captain_offline_title">You are currently Offline</string>
+    <string name="captain_offline_desc">Toggle Online at the top to start receiving nearby ride requests.</string>
+    <string name="captain_waiting_title">Scanning for ride requests…</string>
+    <string name="captain_waiting_desc">Stay online to catch the next ride nearby. Rider bookings appear here live.</string>
+    <string name="local_storage_note">Live sync connected to Firebase Realtime Database (with local offline cache).</string>
+</resources>

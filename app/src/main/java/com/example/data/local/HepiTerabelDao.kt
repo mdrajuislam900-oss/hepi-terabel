@@ -1,0 +1,141 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface HepiTerabelDao {
+    // Users
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertUser(user: UserEntity)
+
+    @Query("SELECT * FROM users WHERE phone = :phone LIMIT 1")
+    fun observeUser(phone: String): Flow<UserEntity?>
+
+    @Query("SELECT * FROM users WHERE phone = :phone LIMIT 1")
+    suspend fun getUser(phone: String): UserEntity?
+
+    @Query("SELECT * FROM users ORDER BY updatedAt DESC")
+    fun observeAllUsers(): Flow<List<UserEntity>>
+
+    @Query("SELECT * FROM users ORDER BY updatedAt DESC")
+    suspend fun getAllUsersList(): List<UserEntity>
+
+    @Query("UPDATE users SET isBlocked = :isBlocked, updatedAt = :updatedAt WHERE phone = :phone")
+    suspend fun setUserBlocked(
+        phone: String,
+        isBlocked: Boolean,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("UPDATE users SET earnings = earnings + :amount, updatedAt = :updatedAt WHERE phone = :phone")
+    suspend fun addCaptainEarnings(
+        phone: String,
+        amount: Int,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    // Rides (newest first)
+    @Query("SELECT * FROM rides ORDER BY createdAt DESC")
+    fun observeAllRides(): Flow<List<RideEntity>>
+
+    @Query("SELECT * FROM rides ORDER BY createdAt DESC")
+    suspend fun getAllRidesList(): List<RideEntity>
+
+    @Query("SELECT * FROM rides WHERE status IN ('SEARCHING', 'ACCEPTED', 'IN_PROGRESS') ORDER BY createdAt DESC LIMIT 1")
+    fun observeActiveRide(): Flow<RideEntity?>
+
+    @Query("SELECT * FROM rides WHERE status = 'SEARCHING' ORDER BY createdAt DESC")
+    fun observeSearchingRides(): Flow<List<RideEntity>>
+
+    @Query("SELECT * FROM rides WHERE id = :rideId LIMIT 1")
+    suspend fun getRideById(rideId: String): RideEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRide(ride: RideEntity)
+
+    @Query(
+        """
+        UPDATE rides 
+        SET status = :status, 
+            captainName = :captainName, 
+            captainPhone = :captainPhone, 
+            captainRating = :captainRating,
+            vehicleNumber = :vehicleNumber,
+            updatedAt = :updatedAt
+        WHERE id = :rideId
+        """
+    )
+    suspend fun assignCaptain(
+        rideId: String,
+        status: String,
+        captainName: String,
+        captainPhone: String,
+        captainRating: Double,
+        vehicleNumber: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query(
+        """
+        UPDATE rides 
+        SET status = :status, 
+            updatedAt = :updatedAt, 
+            completedAt = CASE WHEN :status = 'COMPLETED' THEN :updatedAt ELSE completedAt END
+        WHERE id = :rideId
+        """
+    )
+    suspend fun updateRideStatus(
+        rideId: String,
+        status: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("DELETE FROM rides WHERE id = :rideId")
+    suspend fun deleteRide(rideId: String)
+
+    // Captain Session
+    @Query("SELECT * FROM captain_session WHERE id = 1 LIMIT 1")
+    fun observeCaptainSession(): Flow<CaptainSessionEntity?>
+
+    @Query("SELECT * FROM captain_session WHERE id = 1 LIMIT 1")
+    suspend fun getCaptainSession(): CaptainSessionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCaptainSession(session: CaptainSessionEntity)
+
+    // Fare Rates
+    @Query("SELECT * FROM fare_rates")
+    fun observeFareRates(): Flow<List<FareRateEntity>>
+
+    @Query("SELECT * FROM fare_rates")
+    suspend fun getAllFareRatesList(): List<FareRateEntity>
+
+    @Query("SELECT * FROM fare_rates WHERE vehicleType = :vehicleType LIMIT 1")
+    suspend fun getFareRate(vehicleType: String): FareRateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFareRate(rate: FareRateEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertFareRatesIfAbsent(rates: List<FareRateEntity>)
+
+    // Captain KYC
+    @Query("SELECT * FROM captain_kyc ORDER BY updatedAt DESC")
+    fun observeAllKycs(): Flow<List<CaptainKycEntity>>
+
+    @Query("SELECT * FROM captain_kyc ORDER BY updatedAt DESC")
+    suspend fun getAllKycsList(): List<CaptainKycEntity>
+
+    @Query("SELECT * FROM captain_kyc WHERE phone = :phone LIMIT 1")
+    fun observeKyc(phone: String): Flow<CaptainKycEntity?>
+
+    @Query("SELECT * FROM captain_kyc WHERE phone = :phone LIMIT 1")
+    suspend fun getKyc(phone: String): CaptainKycEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertKyc(kyc: CaptainKycEntity)
+}
