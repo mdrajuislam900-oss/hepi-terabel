@@ -158,6 +158,7 @@ fun RiderDashboardScreen(
     onCancelRide: (String) -> Unit,
     onCompleteRide: (String, Int) -> Unit,
     onCallCaptain: (String, String) -> Unit,
+    onLogoSecretTap: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -296,6 +297,7 @@ fun RiderDashboardScreen(
                 ) {
                     BrandLogoMark(
                         compact = true,
+                        onSecretMultiTap = onLogoSecretTap,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }

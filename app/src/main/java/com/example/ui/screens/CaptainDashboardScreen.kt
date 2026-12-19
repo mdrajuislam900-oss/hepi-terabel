@@ -141,6 +141,7 @@ fun CaptainDashboardScreen(
     onVerifyRidePayment: (String) -> Unit = {},
     onCreateDemoRequest: () -> Unit,
     onCallRider: (String, String) -> Unit,
+    onLogoSecretTap: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -216,7 +217,11 @@ fun CaptainDashboardScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        BrandLogoMark(darkText = false, compact = true)
+                        BrandLogoMark(
+                            darkText = false,
+                            compact = true,
+                            onSecretMultiTap = onLogoSecretTap
+                        )
 
                         Surface(
                             shape = RoundedCornerShape(50),

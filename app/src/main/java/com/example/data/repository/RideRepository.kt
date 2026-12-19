@@ -3,6 +3,9 @@ package com.example.data.repository
 import android.content.Context
 import com.example.data.local.CaptainKycEntity
 import com.example.data.local.CaptainSessionEntity
+import com.example.data.local.DistributorEarningEntity
+import com.example.data.local.DistributorEntity
+import com.example.data.local.DistributorWithdrawalEntity
 import com.example.data.local.FareRateEntity
 import com.example.data.local.HepiTerabelDao
 import com.example.data.local.PlatformSettingsEntity
@@ -11,6 +14,7 @@ import com.example.data.local.UserEntity
 import com.example.data.local.WithdrawalEntity
 import com.example.data.model.DEFAULT_ADMIN_UPI_ID
 import com.example.data.model.DEFAULT_COMMISSION_PERCENT
+import com.example.data.model.DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT
 import com.example.data.model.DEFAULT_FARE_RATES
 import com.example.data.model.DEFAULT_MERCHANT_NAME
 import com.example.data.model.DEMO_CAPTAINS
@@ -43,6 +47,12 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+sealed class DistributorAuthResult {
+    data class Success(val distributor: DistributorEntity) : DistributorAuthResult()
+    data object InvalidCredentials : DistributorAuthResult()
+    data object Inactive : DistributorAuthResult()
+}
+
 interface RideRepository {
     val allRides: Flow<List<RideEntity>>
     val activeRide: Flow<RideEntity?>
@@ -51,6 +61,9 @@ interface RideRepository {
     val allUsers: Flow<List<UserEntity>>
     val allKycs: Flow<List<CaptainKycEntity>>
     val allWithdrawals: Flow<List<WithdrawalEntity>>
+    val allDistributors: Flow<List<DistributorEntity>>
+    val allDistributorEarnings: Flow<List<DistributorEarningEntity>>
+    val allDistributorWithdrawals: Flow<List<DistributorWithdrawalEntity>>
     val fareRates: Flow<Map<VehicleType, FareRate>>
     val commissionPercent: Flow<Double>
     val platformSettings: Flow<PlatformSettingsEntity?>
@@ -92,6 +105,7 @@ interface RideRepository {
     suspend fun updateFareRate(vehicleType: VehicleType, baseFare: Int, perKmRate: Int)
     suspend fun resetFareRatesToDefault()
     suspend fun updateCommissionPercent(percent: Double)
+    suspend fun updateDefaultDistributorCommissionPercent(percent: Double)
     suspend fun updateUpiSettings(adminUpiId: String, merchantName: String)
     suspend fun submitRideUpiUtr(rideId: String, utr: String)
     suspend fun verifyRidePayment(rideId: String)
@@ -130,6 +144,39 @@ interface RideRepository {
     suspend fun rejectRide(rideId: String)
 
     suspend fun setCaptainOnline(online: Boolean, requesterPhone: String? = null): Boolean
+
+    // Distributors
+    fun getActiveDistributorId(): String?
+    fun saveActiveDistributorId(distributorId: String?)
+    suspend fun createDistributor(
+        name: String,
+        phone: String,
+        area: String,
+        username: String,
+        password: String,
+        commissionRate: Double? = null
+    ): DistributorEntity
+    suspend fun updateDistributorCommissionRate(id: String, commissionRate: Double?)
+    suspend fun setDistributorStatus(id: String, active: Boolean)
+    suspend fun deleteDistributor(id: String)
+    suspend fun requestDistributorWithdrawal(
+        distributorId: String,
+        distributorName: String,
+        amount: Double,
+        upiId: String
+    ): DistributorWithdrawalEntity?
+    suspend fun markDistributorWithdrawalPaid(withdrawalId: String)
+    suspend fun rejectDistributorWithdrawal(withdrawalId: String)
+    suspend fun authenticateDistributor(usernameOrId: String, password: String): DistributorAuthResult
+    suspend fun registerCaptainUnderDistributor(
+        distributorId: String,
+        name: String,
+        phone: String,
+        vehicleType: VehicleType,
+        vehicleNumber: String,
+        documentIdNumber: String,
+        loginPin: String
+    ): UserEntity
 }
 
 class LocalRoomRideRepository(
@@ -151,6 +198,10 @@ class LocalRoomRideRepository(
     override val allUsers: Flow<List<UserEntity>> = dao.observeAllUsers()
     override val allKycs: Flow<List<CaptainKycEntity>> = dao.observeAllKycs()
     override val allWithdrawals: Flow<List<WithdrawalEntity>> = dao.observeAllWithdrawals()
+    override val allDistributors: Flow<List<DistributorEntity>> = dao.observeAllDistributors()
+    override val allDistributorEarnings: Flow<List<DistributorEarningEntity>> = dao.observeAllDistributorEarnings()
+    override val allDistributorWithdrawals: Flow<List<DistributorWithdrawalEntity>> = dao.observeAllDistributorWithdrawals()
+    private val deletedDistributorIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     override val platformSettings: Flow<PlatformSettingsEntity?> =
         dao.observePlatformSettings()
@@ -187,6 +238,7 @@ class LocalRoomRideRepository(
                 PlatformSettingsEntity(
                     id = 1,
                     commissionPercent = DEFAULT_COMMISSION_PERCENT,
+                    defaultDistributorCommissionPercent = DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT,
                     updatedAt = 1L
                 )
             )
@@ -297,11 +349,15 @@ class LocalRoomRideRepository(
                         if (l == null || r.updatedAt >= l.updatedAt) {
                             val keepLocalPhoto = r.profilePhotoBase64.ifBlank { l?.profilePhotoBase64.orEmpty() }
                             val keepLocalVeh = r.vehicleType.ifBlank { l?.vehicleType.orEmpty() }
+                            val keepLocalDist = r.distributorId.ifBlank { l?.distributorId.orEmpty() }
+                            val keepLocalPin = r.loginPin.ifBlank { l?.loginPin.orEmpty() }
                             val useLocalLoc = l != null && l.locationUpdatedAt > r.locationUpdatedAt
                             dao.upsertUser(
                                 r.copy(
                                     profilePhotoBase64 = keepLocalPhoto,
                                     vehicleType = keepLocalVeh,
+                                    distributorId = keepLocalDist,
+                                    loginPin = keepLocalPin,
                                     liveLat = if (useLocalLoc) l.liveLat else r.liveLat,
                                     liveLng = if (useLocalLoc) l.liveLng else r.liveLng,
                                     locationUpdatedAt = if (useLocalLoc) l.locationUpdatedAt else r.locationUpdatedAt
@@ -368,6 +424,7 @@ class LocalRoomRideRepository(
                 val localSettings = dao.getPlatformSettings() ?: PlatformSettingsEntity(
                     id = 1,
                     commissionPercent = DEFAULT_COMMISSION_PERCENT,
+                    defaultDistributorCommissionPercent = DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT,
                     adminUpiId = DEFAULT_ADMIN_UPI_ID,
                     merchantName = DEFAULT_MERCHANT_NAME,
                     updatedAt = 1L
@@ -392,6 +449,67 @@ class LocalRoomRideRepository(
                     val r = remoteWithdrawalMap[l.id]
                     if (r == null || l.updatedAt > r.updatedAt) {
                         rtdbClient.putWithdrawal(l)
+                    }
+                }
+
+                // Reconcile Distributors (/distributors/{distributorId})
+                val nowSync = System.currentTimeMillis()
+                val localDistributors = dao.getAllDistributorsList().associateBy { it.id }
+                val remoteDistributorMap = remote.distributors.associateBy { it.id }
+                remote.distributors.forEach { r ->
+                    if (deletedDistributorIds.contains(r.id)) return@forEach
+                    val l = localDistributors[r.id]
+                    if (l == null || r.updatedAt >= l.updatedAt) {
+                        dao.upsertDistributor(r)
+                    }
+                }
+                localDistributors.values.forEach { l ->
+                    if (deletedDistributorIds.contains(l.id)) return@forEach
+                    val r = remoteDistributorMap[l.id]
+                    when {
+                        r == null && (nowSync - l.updatedAt) < 15_000L -> {
+                            rtdbClient.putDistributor(l)
+                        }
+                        r == null -> {
+                            // Deleted remotely on another device
+                            dao.deleteDistributorById(l.id)
+                        }
+                        l.updatedAt > r.updatedAt -> {
+                            rtdbClient.putDistributor(l)
+                        }
+                    }
+                }
+
+                // Reconcile Distributor Earnings (/distributors/{distributorId}/earnings/{rideId})
+                val localDistEarnings = dao.getAllDistributorEarningsList().associateBy { it.id }
+                val remoteDistEarningMap = remote.distributorEarnings.associateBy { it.id }
+                remote.distributorEarnings.forEach { r ->
+                    if (deletedDistributorIds.contains(r.distributorId)) return@forEach
+                    val l = localDistEarnings[r.id]
+                    if (l == null || r.timestamp >= l.timestamp) {
+                        dao.upsertDistributorEarning(r)
+                    }
+                }
+                localDistEarnings.values.forEach { l ->
+                    if (deletedDistributorIds.contains(l.distributorId)) return@forEach
+                    if (!remoteDistEarningMap.containsKey(l.id)) {
+                        rtdbClient.putDistributorEarning(l)
+                    }
+                }
+
+                // Reconcile Distributor Withdrawals (/distributorWithdrawals/{withdrawalId})
+                val localDistWithdrawals = dao.getAllDistributorWithdrawalsList().associateBy { it.id }
+                val remoteDistWithdrawalMap = remote.distributorWithdrawals.associateBy { it.id }
+                remote.distributorWithdrawals.forEach { r ->
+                    val l = localDistWithdrawals[r.id]
+                    if (l == null || r.updatedAt >= l.updatedAt) {
+                        dao.upsertDistributorWithdrawal(r)
+                    }
+                }
+                localDistWithdrawals.values.forEach { l ->
+                    val r = remoteDistWithdrawalMap[l.id]
+                    if (r == null || l.updatedAt > r.updatedAt) {
+                        rtdbClient.putDistributorWithdrawal(l)
                     }
                 }
 
@@ -504,6 +622,8 @@ class LocalRoomRideRepository(
             locationUpdatedAt = existing?.locationUpdatedAt ?: 0L,
             isBlocked = if (isNewCaptain) true else (existing?.isBlocked ?: false),
             earnings = existing?.earnings ?: 0,
+            distributorId = existing?.distributorId.orEmpty(),
+            loginPin = existing?.loginPin.orEmpty(),
             updatedAt = System.currentTimeMillis()
         )
         dao.upsertUser(user)
@@ -837,6 +957,8 @@ class LocalRoomRideRepository(
         val settings = PlatformSettingsEntity(
             id = 1,
             commissionPercent = safePct,
+            defaultDistributorCommissionPercent = existing?.defaultDistributorCommissionPercent
+                ?: DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT,
             adminUpiId = existing?.adminUpiId ?: DEFAULT_ADMIN_UPI_ID,
             merchantName = existing?.merchantName?.ifBlank { DEFAULT_MERCHANT_NAME } ?: DEFAULT_MERCHANT_NAME,
             updatedAt = System.currentTimeMillis()
@@ -845,11 +967,28 @@ class LocalRoomRideRepository(
         syncScope.launch { handleWriteResult(rtdbClient.putCommissionSettings(settings)) }
     }
 
+    override suspend fun updateDefaultDistributorCommissionPercent(percent: Double) {
+        val safePct = roundToTwoDecimals(percent.coerceIn(0.0, 50.0))
+        val existing = dao.getPlatformSettings()
+        val settings = PlatformSettingsEntity(
+            id = 1,
+            commissionPercent = existing?.commissionPercent ?: DEFAULT_COMMISSION_PERCENT,
+            defaultDistributorCommissionPercent = safePct,
+            adminUpiId = existing?.adminUpiId ?: DEFAULT_ADMIN_UPI_ID,
+            merchantName = existing?.merchantName?.ifBlank { DEFAULT_MERCHANT_NAME } ?: DEFAULT_MERCHANT_NAME,
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertPlatformSettings(settings)
+        syncScope.launch { handleWriteResult(rtdbClient.putDistributorCommissionDefault(settings)) }
+    }
+
     override suspend fun updateUpiSettings(adminUpiId: String, merchantName: String) {
         val existing = dao.getPlatformSettings()
         val settings = PlatformSettingsEntity(
             id = 1,
             commissionPercent = existing?.commissionPercent ?: DEFAULT_COMMISSION_PERCENT,
+            defaultDistributorCommissionPercent = existing?.defaultDistributorCommissionPercent
+                ?: DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT,
             adminUpiId = adminUpiId.trim(),
             merchantName = merchantName.trim().ifBlank { DEFAULT_MERCHANT_NAME },
             updatedAt = System.currentTimeMillis()
@@ -1153,6 +1292,39 @@ class LocalRoomRideRepository(
                         )
                     )
                 }
+
+                // Automatic Distributor Commission Calculation & Credit on Ride Completion
+                val linkedDistId = updatedCaptain.distributorId.trim()
+                if (linkedDistId.isNotEmpty()) {
+                    val dist = dao.getAllDistributorsList()
+                        .firstOrNull { it.id.equals(linkedDistId, ignoreCase = true) }
+                    if (dist != null && dao.getDistributorEarningByRide(dist.id, rideId) == null) {
+                        val globalDefault = dao.getPlatformSettings()?.defaultDistributorCommissionPercent
+                            ?: DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT
+                        val effectiveRate = dist.effectiveCommissionRate(globalDefault)
+                        val distCommission = roundToTwoDecimals(existing.fareAmount * (effectiveRate / 100.0))
+                        if (distCommission > 0.0) {
+                            val newBalance = roundToTwoDecimals(dist.walletBalance + distCommission)
+                            val newTotal = roundToTwoDecimals(dist.totalEarned + distCommission)
+                            val earning = DistributorEarningEntity(
+                                id = "${dist.id}_$rideId",
+                                distributorId = dist.id,
+                                rideId = rideId,
+                                captainName = updatedCaptain.name.ifBlank { existing.captainName.orEmpty() },
+                                rideFare = existing.fareAmount,
+                                commissionRate = effectiveRate,
+                                commissionAmount = distCommission,
+                                timestamp = now
+                            )
+                            dao.updateDistributorWallet(dist.id, newBalance, newTotal, now)
+                            dao.upsertDistributorEarning(earning)
+                            syncScope.launch {
+                                rtdbClient.patchDistributorWallet(dist.id, newBalance, newTotal, now)
+                                handleWriteResult(rtdbClient.putDistributorEarning(earning))
+                            }
+                        }
+                    }
+                }
             }
         }
         return true
@@ -1226,8 +1398,257 @@ class LocalRoomRideRepository(
         return true
     }
 
+    override fun getActiveDistributorId(): String? = prefs.getString(KEY_ACTIVE_DISTRIBUTOR_ID, null)
+
+    override fun saveActiveDistributorId(distributorId: String?) {
+        prefs.edit().apply {
+            if (distributorId.isNullOrBlank()) {
+                remove(KEY_ACTIVE_DISTRIBUTOR_ID)
+            } else {
+                putString(KEY_ACTIVE_DISTRIBUTOR_ID, distributorId)
+            }
+        }.apply()
+    }
+
+    override suspend fun createDistributor(
+        name: String,
+        phone: String,
+        area: String,
+        username: String,
+        password: String,
+        commissionRate: Double?
+    ): DistributorEntity {
+        val now = System.currentTimeMillis()
+        val sanitizedId = username.trim()
+            .lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9_-]"), "")
+            .ifBlank { "dist_${phone.filter { it.isDigit() }.takeLast(6)}" }
+        val normalizedRate = commissionRate?.let { roundToTwoDecimals(it.coerceIn(0.0, 50.0)) }
+        val distributor = DistributorEntity(
+            id = sanitizedId,
+            name = name.trim(),
+            phone = phone.filter { it.isDigit() }.takeLast(10),
+            area = area.trim(),
+            username = username.trim(),
+            password = password,
+            status = DistributorEntity.STATUS_ACTIVE,
+            commissionRate = normalizedRate,
+            walletBalance = 0.0,
+            totalEarned = 0.0,
+            createdAt = now,
+            updatedAt = now
+        )
+        deletedDistributorIds.remove(sanitizedId)
+        dao.upsertDistributor(distributor)
+        syncScope.launch {
+            handleWriteResult(rtdbClient.putDistributor(distributor))
+        }
+        return distributor
+    }
+
+    override suspend fun updateDistributorCommissionRate(id: String, commissionRate: Double?) {
+        val now = System.currentTimeMillis()
+        val normalizedRate = commissionRate?.let { roundToTwoDecimals(it.coerceIn(0.0, 50.0)) }
+        dao.updateDistributorCommissionRate(id, normalizedRate, now)
+        syncScope.launch {
+            handleWriteResult(rtdbClient.patchDistributorCommissionRate(id, normalizedRate, now))
+        }
+    }
+
+    override suspend fun setDistributorStatus(id: String, active: Boolean) {
+        val now = System.currentTimeMillis()
+        val status = if (active) DistributorEntity.STATUS_ACTIVE else DistributorEntity.STATUS_INACTIVE
+        dao.updateDistributorStatus(id, status, now)
+        syncScope.launch {
+            handleWriteResult(rtdbClient.patchDistributorStatus(id, status, now))
+        }
+    }
+
+    override suspend fun deleteDistributor(id: String) {
+        deletedDistributorIds.add(id)
+        dao.deleteDistributorById(id)
+        if (getActiveDistributorId() == id) {
+            saveActiveDistributorId(null)
+        }
+        syncScope.launch {
+            handleWriteResult(rtdbClient.deleteDistributor(id))
+        }
+    }
+
+    override suspend fun requestDistributorWithdrawal(
+        distributorId: String,
+        distributorName: String,
+        amount: Double,
+        upiId: String
+    ): DistributorWithdrawalEntity? {
+        val dist = dao.getDistributorById(distributorId) ?: return null
+        val roundedAmount = roundToTwoDecimals(amount)
+        if (roundedAmount <= 0.0 || roundedAmount > dist.walletBalance + 0.001) {
+            return null
+        }
+        val now = System.currentTimeMillis()
+        val newBalance = roundToTwoDecimals((dist.walletBalance - roundedAmount).coerceAtLeast(0.0))
+        val withdrawal = DistributorWithdrawalEntity(
+            id = "DWD-${UUID.randomUUID().toString().take(6).uppercase()}",
+            distributorId = dist.id,
+            distributorName = distributorName.ifBlank { dist.name },
+            amount = roundedAmount,
+            upiId = upiId.trim(),
+            status = DistributorWithdrawalEntity.STATUS_PENDING,
+            requestedAt = now,
+            paidAt = null,
+            updatedAt = now
+        )
+        dao.updateDistributorWallet(dist.id, newBalance, dist.totalEarned, now)
+        dao.upsertDistributorWithdrawal(withdrawal)
+        syncScope.launch {
+            rtdbClient.patchDistributorWallet(dist.id, newBalance, dist.totalEarned, now)
+            handleWriteResult(rtdbClient.putDistributorWithdrawal(withdrawal))
+        }
+        return withdrawal
+    }
+
+    override suspend fun markDistributorWithdrawalPaid(withdrawalId: String) {
+        val existing = dao.getDistributorWithdrawalById(withdrawalId) ?: return
+        if (!existing.status.equals(DistributorWithdrawalEntity.STATUS_PENDING, ignoreCase = true)) return
+        val now = System.currentTimeMillis()
+        val updated = existing.copy(
+            status = DistributorWithdrawalEntity.STATUS_PAID,
+            paidAt = now,
+            updatedAt = now
+        )
+        dao.upsertDistributorWithdrawal(updated)
+        syncScope.launch {
+            handleWriteResult(rtdbClient.putDistributorWithdrawal(updated))
+        }
+    }
+
+    override suspend fun rejectDistributorWithdrawal(withdrawalId: String) {
+        val existing = dao.getDistributorWithdrawalById(withdrawalId) ?: return
+        if (!existing.status.equals(DistributorWithdrawalEntity.STATUS_PENDING, ignoreCase = true)) return
+        val now = System.currentTimeMillis()
+        val updated = existing.copy(
+            status = DistributorWithdrawalEntity.STATUS_REJECTED,
+            updatedAt = now
+        )
+        dao.upsertDistributorWithdrawal(updated)
+
+        val dist = dao.getDistributorById(existing.distributorId)
+        if (dist != null) {
+            val refundedBalance = roundToTwoDecimals(dist.walletBalance + existing.amount)
+            dao.updateDistributorWallet(dist.id, refundedBalance, dist.totalEarned, now)
+            syncScope.launch {
+                rtdbClient.patchDistributorWallet(dist.id, refundedBalance, dist.totalEarned, now)
+                handleWriteResult(rtdbClient.putDistributorWithdrawal(updated))
+            }
+        } else {
+            syncScope.launch {
+                handleWriteResult(rtdbClient.putDistributorWithdrawal(updated))
+            }
+        }
+    }
+
+    override suspend fun authenticateDistributor(
+        usernameOrId: String,
+        password: String
+    ): DistributorAuthResult {
+        val query = usernameOrId.trim()
+        if (query.isEmpty() || password.isEmpty()) return DistributorAuthResult.InvalidCredentials
+
+        // Fetch fresh records from Firebase RTDB so newly created or deactivated IDs work immediately
+        val remote = rtdbClient.fetchDistributors()
+        if (remote is FetchResult.Success) {
+            remote.data.forEach { d ->
+                if (!deletedDistributorIds.contains(d.id)) {
+                    dao.upsertDistributor(d)
+                }
+            }
+        }
+
+        val candidates = if (remote is FetchResult.Success) {
+            remote.data
+        } else {
+            dao.getAllDistributorsList()
+        }
+
+        val matched = candidates.firstOrNull {
+            it.id.equals(query, ignoreCase = true) ||
+                it.username.equals(query, ignoreCase = true)
+        } ?: return DistributorAuthResult.InvalidCredentials
+
+        if (matched.password != password) return DistributorAuthResult.InvalidCredentials
+        if (!matched.isActive) return DistributorAuthResult.Inactive
+
+        saveActiveDistributorId(matched.id)
+        return DistributorAuthResult.Success(matched)
+    }
+
+    override suspend fun registerCaptainUnderDistributor(
+        distributorId: String,
+        name: String,
+        phone: String,
+        vehicleType: VehicleType,
+        vehicleNumber: String,
+        documentIdNumber: String,
+        loginPin: String
+    ): UserEntity {
+        val cleanPhone = phone.filter { it.isDigit() }.takeLast(10)
+        val cleanPlate = vehicleNumber.trim().uppercase(Locale.US)
+        val cleanDoc = documentIdNumber.trim()
+        val now = System.currentTimeMillis()
+        val existing = dao.getUser(cleanPhone)
+
+        val user = UserEntity(
+            phone = cleanPhone,
+            name = name.trim(),
+            role = UserRole.CAPTAIN.name,
+            defaultPayment = existing?.defaultPayment ?: PaymentMethod.CASH.name,
+            vehicleNumber = cleanPlate,
+            vehicleType = vehicleType.name,
+            profilePhotoBase64 = existing?.profilePhotoBase64.orEmpty(),
+            isOnline = false,
+            liveLat = existing?.liveLat,
+            liveLng = existing?.liveLng,
+            locationUpdatedAt = existing?.locationUpdatedAt ?: 0L,
+            isBlocked = true, // Marked Pending Admin Verification until KYC approved
+            earnings = existing?.earnings ?: 0,
+            distributorId = distributorId,
+            loginPin = loginPin.trim(),
+            updatedAt = now
+        )
+        dao.upsertUser(user)
+
+        val digitsOnlyDoc = cleanDoc.filter { it.isDigit() }
+        val isAadhaar = digitsOnlyDoc.length == 12
+        val kyc = CaptainKycEntity(
+            phone = cleanPhone,
+            fullName = user.name,
+            vehicleType = vehicleType.name,
+            vehicleNumber = cleanPlate,
+            aadhaarNumber = if (isAadhaar) digitsOnlyDoc else "",
+            dlNumber = if (!isAadhaar) cleanDoc.uppercase(Locale.US) else "",
+            personalDone = true,
+            aadhaarDone = isAadhaar,
+            dlDone = !isAadhaar && cleanDoc.isNotBlank(),
+            rcDone = cleanPlate.isNotBlank(),
+            selfieDone = false,
+            kycStatus = CaptainKycEntity.STATUS_PENDING,
+            rejectionReason = "",
+            updatedAt = now
+        )
+        dao.upsertKyc(kyc)
+
+        syncScope.launch {
+            handleWriteResult(rtdbClient.putUser(user))
+            rtdbClient.putCaptainKyc(kyc)
+            rtdbClient.putCaptainProfile(user, kyc.kycStatus)
+        }
+        return user
+    }
+
     companion object {
         private const val KEY_ACTIVE_PHONE = "active_user_phone"
+        private const val KEY_ACTIVE_DISTRIBUTOR_ID = "active_distributor_id"
         private const val ADMIN_ID = "6294363152"
         private const val ADMIN_PASSWORD = "Raju@7925"
     }

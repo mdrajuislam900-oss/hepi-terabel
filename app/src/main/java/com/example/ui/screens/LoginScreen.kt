@@ -109,6 +109,7 @@ fun LoginScreen(
     onAdminPasswordChange: (String) -> Unit,
     onAdminSignIn: () -> Unit,
     onDismissAdminModal: () -> Unit,
+    onLogoSecretTap: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (draft.isOtpStep) {
@@ -137,7 +138,7 @@ fun LoginScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                BrandLogoMark()
+                BrandLogoMark(onSecretMultiTap = onLogoSecretTap)
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = BrandYellowSoft

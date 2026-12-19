@@ -5,12 +5,16 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.CaptainKycEntity
 import com.example.data.local.CaptainSessionEntity
+import com.example.data.local.DistributorEarningEntity
+import com.example.data.local.DistributorEntity
+import com.example.data.local.DistributorWithdrawalEntity
 import com.example.data.local.RideEntity
 import com.example.data.local.UserEntity
 import com.example.data.local.WithdrawalEntity
 import com.example.data.model.CaptainWalletBreakdown
 import com.example.data.model.DEFAULT_ADMIN_UPI_ID
 import com.example.data.model.DEFAULT_COMMISSION_PERCENT
+import com.example.data.model.DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT
 import com.example.data.model.DEFAULT_FARE_RATES
 import com.example.data.model.DEFAULT_LANDMARKS
 import com.example.data.model.DEFAULT_MERCHANT_NAME
@@ -30,6 +34,7 @@ import com.example.data.model.resolveLandmark
 import com.example.data.model.roundToTwoDecimals
 import com.example.data.remote.CloudSyncState
 import com.example.data.remote.NominatimGeocodingClient
+import com.example.data.repository.DistributorAuthResult
 import com.example.data.repository.RideRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -77,8 +82,22 @@ enum class AdminRideFilter(val label: String) {
 
 enum class AdminCaptainsSubTab(val label: String) {
     CAPTAINS("Captains"),
-    WITHDRAWALS("Withdrawals")
+    WITHDRAWALS("Withdrawals"),
+    DISTRIBUTORS("Distributors")
 }
+
+enum class DistributorTab(val label: String) {
+    ONLINE("Online Users"),
+    TEAM("My Team"),
+    WALLET("Wallet")
+}
+
+data class DistributorLoginDraft(
+    val username: String = "",
+    val password: String = "",
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
+)
 
 enum class LocationField {
     PICKUP,
@@ -138,7 +157,8 @@ data class AdminOverviewStats(
     val totalCashCollected: Double = 0.0,
     val totalUpiCollected: Double = 0.0,
     val totalCommissionEarned: Double = 0.0,
-    val pendingWithdrawalsCount: Int = 0
+    val pendingWithdrawalsCount: Int = 0,
+    val pendingDistributorWithdrawalsCount: Int = 0
 )
 
 data class IncomingRideRequest(
@@ -157,6 +177,7 @@ data class MainUiState(
     val bookingDraft: BookingDraft = BookingDraft(),
     val fareRates: Map<VehicleType, FareRate> = DEFAULT_FARE_RATES,
     val commissionPercent: Double = DEFAULT_COMMISSION_PERCENT,
+    val defaultDistributorCommissionPercent: Double = DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT,
     val adminUpiId: String = DEFAULT_ADMIN_UPI_ID,
     val merchantName: String = DEFAULT_MERCHANT_NAME,
     val activeRide: RideEntity? = null,
@@ -181,8 +202,39 @@ data class MainUiState(
     val cloudSyncState: CloudSyncState = CloudSyncState(),
     val placeSuggestions: List<Landmark> = emptyList(),
     val isSearchingPlaces: Boolean = false,
-    val isFetchingGps: Boolean = false
+    val isFetchingGps: Boolean = false,
+    val allDistributors: List<DistributorEntity> = emptyList(),
+    val allDistributorEarnings: List<DistributorEarningEntity> = emptyList(),
+    val allDistributorWithdrawals: List<DistributorWithdrawalEntity> = emptyList(),
+    val activeDistributor: DistributorEntity? = null,
+    val isDistributorLoginOpen: Boolean = false,
+    val distributorLoginDraft: DistributorLoginDraft = DistributorLoginDraft(),
+    val distributorTab: DistributorTab = DistributorTab.ONLINE
 ) {
+    val distributorTeamUsers: List<UserEntity>
+        get() {
+            val distId = activeDistributor?.id ?: return emptyList()
+            return allUsers.filter { it.distributorId.equals(distId, ignoreCase = true) }
+        }
+
+    val distributorOnlineUsers: List<UserEntity>
+        get() = distributorTeamUsers.filter { it.isOnline }
+
+    val currentDistributorEarnings: List<DistributorEarningEntity>
+        get() {
+            val distId = activeDistributor?.id ?: return emptyList()
+            return allDistributorEarnings
+                .filter { it.distributorId.equals(distId, ignoreCase = true) }
+                .sortedByDescending { it.timestamp }
+        }
+
+    val currentDistributorWithdrawals: List<DistributorWithdrawalEntity>
+        get() {
+            val distId = activeDistributor?.id ?: return emptyList()
+            return allDistributorWithdrawals
+                .filter { it.distributorId.equals(distId, ignoreCase = true) }
+                .sortedByDescending { it.requestedAt }
+        }
     val currentCaptainKyc: CaptainKycEntity?
         get() = currentUser?.phone?.let { allKycs[it] }
 
@@ -289,6 +341,11 @@ class HepiTerabelViewModel(
     private val _isFetchingGps = MutableStateFlow(false)
     private var placeSearchJob: Job? = null
 
+    private val _activeDistributorId = MutableStateFlow(repository.getActiveDistributorId())
+    private val _isDistributorLoginOpen = MutableStateFlow(false)
+    private val _distributorLoginDraft = MutableStateFlow(DistributorLoginDraft())
+    private val _distributorTab = MutableStateFlow(DistributorTab.ONLINE)
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages = _messages.asSharedFlow()
 
@@ -381,6 +438,8 @@ class HepiTerabelViewModel(
             kycs = kycs.associateBy { it.phone },
             kycFilter = kycFilter,
             commissionPercent = settings?.commissionPercent ?: DEFAULT_COMMISSION_PERCENT,
+            defaultDistributorCommissionPercent = settings?.defaultDistributorCommissionPercent
+                ?: DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT,
             adminUpiId = settings?.adminUpiId ?: DEFAULT_ADMIN_UPI_ID,
             merchantName = settings?.merchantName?.ifBlank { DEFAULT_MERCHANT_NAME } ?: DEFAULT_MERCHANT_NAME,
             withdrawals = withdrawals,
@@ -396,11 +455,30 @@ class HepiTerabelViewModel(
         LocationSearchSlice(suggestions, searching, fetchingGps)
     }
 
+    private val distributorCoreFlow = combine(
+        repository.allDistributors,
+        _activeDistributorId,
+        _isDistributorLoginOpen,
+        _distributorLoginDraft,
+        _distributorTab
+    ) { list, activeId, loginOpen, draft, tab ->
+        DistributorUiSlice(list, activeId, loginOpen, draft, tab)
+    }
+
+    private val distributorFlow = combine(
+        distributorCoreFlow,
+        repository.allDistributorEarnings,
+        repository.allDistributorWithdrawals
+    ) { core, earnings, withdrawals ->
+        core.copy(earnings = earnings, withdrawals = withdrawals)
+    }
+
     private val financeAndLocationFlow = combine(
         kycFlow,
-        locationSearchFlow
-    ) { finance, location ->
-        finance to location
+        locationSearchFlow,
+        distributorFlow
+    ) { finance, location, dist ->
+        Triple(finance, location, dist)
     }
 
     val uiState: StateFlow<MainUiState> = combine(
@@ -409,7 +487,7 @@ class HepiTerabelViewModel(
         adminDataFlow,
         extrasFlow,
         financeAndLocationFlow
-    ) { primary, rides, admin, extras, (finance, location) ->
+    ) { primary, rides, admin, extras, (finance, location, dist) ->
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(rides.nowMs))
         val user = primary.currentUser
         val userRole = user?.userRole()
@@ -512,6 +590,9 @@ class HepiTerabelViewModel(
         val pendingWithdrawals = finance.withdrawals.count {
             it.status == WithdrawalEntity.STATUS_PENDING
         }
+        val pendingDistributorWithdrawals = dist.withdrawals.count {
+            it.status.equals(DistributorWithdrawalEntity.STATUS_PENDING, ignoreCase = true)
+        }
         val totalCaptains = admin.allUsers.count { it.userRole() == UserRole.CAPTAIN }
         val totalRiders = admin.allUsers.count { it.userRole() == UserRole.RIDER }
 
@@ -525,6 +606,7 @@ class HepiTerabelViewModel(
             bookingDraft = primary.bookingDraft,
             fareRates = admin.fareRates,
             commissionPercent = finance.commissionPercent,
+            defaultDistributorCommissionPercent = finance.defaultDistributorCommissionPercent,
             adminUpiId = finance.adminUpiId,
             merchantName = finance.merchantName,
             activeRide = scopedActiveRide,
@@ -555,7 +637,8 @@ class HepiTerabelViewModel(
                 totalCashCollected = roundToTwoDecimals(totalCashCollected),
                 totalUpiCollected = roundToTwoDecimals(totalUpiCollected),
                 totalCommissionEarned = roundToTwoDecimals(totalCommissionEarned),
-                pendingWithdrawalsCount = pendingWithdrawals
+                pendingWithdrawalsCount = pendingWithdrawals,
+                pendingDistributorWithdrawalsCount = pendingDistributorWithdrawals
             ),
             captainOtpInput = extras.captainOtpInput,
             captainOtpError = extras.captainOtpError,
@@ -563,7 +646,16 @@ class HepiTerabelViewModel(
             cloudSyncState = extras.cloudSyncState,
             placeSuggestions = location.suggestions,
             isSearchingPlaces = location.isSearchingPlaces,
-            isFetchingGps = location.isFetchingGps
+            isFetchingGps = location.isFetchingGps,
+            allDistributors = dist.distributors,
+            allDistributorEarnings = dist.earnings,
+            allDistributorWithdrawals = dist.withdrawals,
+            activeDistributor = dist.activeDistributorId?.let { id ->
+                dist.distributors.firstOrNull { it.id == id && it.isActive }
+            },
+            isDistributorLoginOpen = dist.isLoginOpen,
+            distributorLoginDraft = dist.loginDraft,
+            distributorTab = dist.tab
         )
     }.stateIn(
         scope = viewModelScope,
@@ -582,6 +674,246 @@ class HepiTerabelViewModel(
 
     fun selectAdminCaptainsSubTab(subTab: AdminCaptainsSubTab) {
         _adminCaptainsSubTab.value = subTab
+    }
+
+    fun openAdminDistributors() {
+        _adminTab.value = AdminTab.CAPTAINS
+        _adminCaptainsSubTab.value = AdminCaptainsSubTab.DISTRIBUTORS
+    }
+
+    // --- Distributor Hidden Entry & Auth ---
+    fun openDistributorLogin() {
+        _distributorLoginDraft.value = DistributorLoginDraft()
+        _isDistributorLoginOpen.value = true
+    }
+
+    fun dismissDistributorLogin() {
+        _isDistributorLoginOpen.value = false
+        _distributorLoginDraft.value = DistributorLoginDraft()
+    }
+
+    fun updateDistributorLoginUsername(value: String) {
+        _distributorLoginDraft.update { it.copy(username = value, errorMessage = null) }
+    }
+
+    fun updateDistributorLoginPassword(value: String) {
+        _distributorLoginDraft.update { it.copy(password = value, errorMessage = null) }
+    }
+
+    fun loginAsDistributor() {
+        val draft = _distributorLoginDraft.value
+        val username = draft.username.trim()
+        val password = draft.password
+        if (username.isEmpty() || password.isEmpty()) {
+            _distributorLoginDraft.update {
+                it.copy(errorMessage = "Enter both Distributor ID and Password")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _distributorLoginDraft.update { it.copy(isLoading = true, errorMessage = null) }
+            when (val result = repository.authenticateDistributor(username, password)) {
+                is DistributorAuthResult.Success -> {
+                    _activeDistributorId.value = result.distributor.id
+                    _distributorTab.value = DistributorTab.ONLINE
+                    _isDistributorLoginOpen.value = false
+                    _distributorLoginDraft.value = DistributorLoginDraft()
+                    emitMessage("Welcome, ${result.distributor.name} (${result.distributor.area})")
+                }
+                DistributorAuthResult.InvalidCredentials -> {
+                    _distributorLoginDraft.update {
+                        it.copy(isLoading = false, errorMessage = "Invalid Distributor ID or Password")
+                    }
+                }
+                DistributorAuthResult.Inactive -> {
+                    _distributorLoginDraft.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = "This Distributor ID is deactivated. Contact Admin."
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun logoutDistributor() {
+        repository.saveActiveDistributorId(null)
+        _activeDistributorId.value = null
+        _isDistributorLoginOpen.value = false
+        _distributorLoginDraft.value = DistributorLoginDraft()
+        _distributorTab.value = DistributorTab.ONLINE
+        emitMessage("Logged out of Distributor Panel")
+    }
+
+    fun selectDistributorTab(tab: DistributorTab) {
+        _distributorTab.value = tab
+    }
+
+    // --- Admin Distributor Management ---
+    fun createDistributor(
+        name: String,
+        phone: String,
+        area: String,
+        username: String,
+        password: String,
+        commissionRate: Double? = null
+    ): String? {
+        val cleanName = name.trim()
+        val cleanPhone = phone.filter { it.isDigit() }
+        val cleanArea = area.trim()
+        val cleanUsername = username.trim()
+        when {
+            cleanName.length < 2 -> return "Enter Distributor Name"
+            cleanPhone.length < 10 -> return "Enter a valid 10-digit Phone Number"
+            cleanArea.length < 2 -> return "Enter Area / Zone"
+            cleanUsername.length < 3 -> return "Distributor ID (Username) must be at least 3 characters"
+            password.length < 4 -> return "Password must be at least 4 characters"
+            commissionRate != null && (commissionRate.isNaN() || commissionRate < 0.0 || commissionRate > 50.0) ->
+                return "Commission rate must be between 0% and 50%"
+        }
+        val sanitizedId = cleanUsername.lowercase(Locale.US).replace(Regex("[^a-z0-9_-]"), "")
+        if (sanitizedId.length < 3) {
+            return "Distributor ID can use letters, numbers, - or _"
+        }
+        if (uiState.value.allDistributors.any { it.id == sanitizedId }) {
+            return "Distributor ID '$sanitizedId' already exists"
+        }
+        viewModelScope.launch {
+            repository.createDistributor(
+                name = cleanName,
+                phone = cleanPhone,
+                area = cleanArea,
+                username = cleanUsername,
+                password = password,
+                commissionRate = commissionRate
+            )
+            emitMessage("Distributor '$cleanName' created & synced to Firebase!")
+        }
+        return null
+    }
+
+    fun updateDefaultDistributorCommissionPercent(percent: Double): String? {
+        if (percent.isNaN() || percent < 0.0 || percent > 50.0) {
+            return "Default commission must be between 0% and 50%"
+        }
+        viewModelScope.launch {
+            repository.updateDefaultDistributorCommissionPercent(percent)
+            emitMessage("Default Distributor Commission updated to ${formatPercent(percent)}")
+        }
+        return null
+    }
+
+    fun updateDistributorCommissionRate(distributor: DistributorEntity, rate: Double?): String? {
+        if (rate != null && (rate.isNaN() || rate < 0.0 || rate > 50.0)) {
+            return "Commission rate must be between 0% and 50%"
+        }
+        viewModelScope.launch {
+            repository.updateDistributorCommissionRate(distributor.id, rate)
+            emitMessage(
+                if (rate == null) "${distributor.name} reset to global default commission"
+                else "${distributor.name} commission set to ${formatPercent(rate)}"
+            )
+        }
+        return null
+    }
+
+    fun requestDistributorWithdrawal(amount: Double, upiId: String): String? {
+        val dist = uiState.value.activeDistributor ?: return "Distributor session expired"
+        val cleanUpi = upiId.trim()
+        when {
+            amount.isNaN() || amount <= 0.0 -> return "Enter a valid amount greater than ₹0"
+            amount > dist.walletBalance + 0.001 ->
+                return "Amount exceeds available wallet balance (${formatRupee(dist.walletBalance)})"
+            !cleanUpi.contains("@") || cleanUpi.length < 5 ->
+                return "Enter a valid UPI ID (e.g., name@ybl or name@oksbi)"
+        }
+        viewModelScope.launch {
+            val created = repository.requestDistributorWithdrawal(
+                distributorId = dist.id,
+                distributorName = dist.name,
+                amount = amount,
+                upiId = cleanUpi
+            )
+            if (created != null) {
+                emitMessage("Withdrawal request of ${formatRupee(amount)} submitted!")
+            } else {
+                emitMessage("Insufficient wallet balance for withdrawal.")
+            }
+        }
+        return null
+    }
+
+    fun markDistributorWithdrawalPaid(withdrawal: DistributorWithdrawalEntity) {
+        viewModelScope.launch {
+            repository.markDistributorWithdrawalPaid(withdrawal.id)
+            emitMessage("Marked ${withdrawal.distributorName}'s payout (${formatRupee(withdrawal.amount)}) as Paid")
+        }
+    }
+
+    fun rejectDistributorWithdrawal(withdrawal: DistributorWithdrawalEntity) {
+        viewModelScope.launch {
+            repository.rejectDistributorWithdrawal(withdrawal.id)
+            emitMessage("Rejected payout & refunded ${formatRupee(withdrawal.amount)} to ${withdrawal.distributorName}'s wallet")
+        }
+    }
+
+    fun toggleDistributorStatus(distributor: DistributorEntity) {
+        val nextActive = !distributor.isActive
+        viewModelScope.launch {
+            repository.setDistributorStatus(distributor.id, nextActive)
+            emitMessage(
+                if (nextActive) "${distributor.name} activated"
+                else "${distributor.name} deactivated"
+            )
+        }
+    }
+
+    fun deleteDistributor(distributor: DistributorEntity) {
+        viewModelScope.launch {
+            repository.deleteDistributor(distributor.id)
+            if (_activeDistributorId.value == distributor.id) {
+                _activeDistributorId.value = null
+            }
+            emitMessage("Distributor '${distributor.name}' deleted")
+        }
+    }
+
+    // --- Distributor Team Captain Registration ---
+    fun registerCaptainByDistributor(
+        name: String,
+        phone: String,
+        vehicleType: VehicleType,
+        vehicleNumber: String,
+        documentIdNumber: String,
+        loginPin: String
+    ): String? {
+        val dist = uiState.value.activeDistributor ?: return "Distributor session expired"
+        val cleanName = name.trim()
+        val cleanPhone = phone.filter { it.isDigit() }
+        val cleanPlate = vehicleNumber.trim()
+        val cleanDoc = documentIdNumber.trim()
+        val cleanPin = loginPin.trim()
+        when {
+            cleanName.length < 2 -> return "Enter Captain Name"
+            cleanPhone.length < 10 -> return "Enter a valid 10-digit Phone Number"
+            cleanPlate.length < 4 -> return "Enter Vehicle Number"
+            cleanDoc.length < 6 -> return "Enter Aadhaar (12 digits) or Licence No"
+            cleanPin.length < 4 -> return "Enter a 4+ character Password / PIN"
+        }
+        viewModelScope.launch {
+            repository.registerCaptainUnderDistributor(
+                distributorId = dist.id,
+                name = cleanName,
+                phone = cleanPhone,
+                vehicleType = vehicleType,
+                vehicleNumber = cleanPlate,
+                documentIdNumber = cleanDoc,
+                loginPin = cleanPin
+            )
+            emitMessage("Captain '$cleanName' registered (Pending Admin Verification)")
+        }
+        return null
     }
 
     fun openAdminWithdrawals() {
@@ -1321,6 +1653,7 @@ class HepiTerabelViewModel(
         val kycs: Map<String, CaptainKycEntity>,
         val kycFilter: AdminKycFilter,
         val commissionPercent: Double,
+        val defaultDistributorCommissionPercent: Double,
         val adminUpiId: String,
         val merchantName: String,
         val withdrawals: List<WithdrawalEntity>,
@@ -1331,6 +1664,16 @@ class HepiTerabelViewModel(
         val suggestions: List<Landmark>,
         val isSearchingPlaces: Boolean,
         val isFetchingGps: Boolean
+    )
+
+    private data class DistributorUiSlice(
+        val distributors: List<DistributorEntity>,
+        val activeDistributorId: String?,
+        val isLoginOpen: Boolean,
+        val loginDraft: DistributorLoginDraft,
+        val tab: DistributorTab,
+        val earnings: List<DistributorEarningEntity> = emptyList(),
+        val withdrawals: List<DistributorWithdrawalEntity> = emptyList()
     )
 
     companion object {

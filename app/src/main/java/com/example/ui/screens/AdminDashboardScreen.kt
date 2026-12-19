@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SportsMotorsports
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
@@ -77,6 +78,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.CaptainKycEntity
+import com.example.data.local.DistributorEntity
+import com.example.data.local.DistributorWithdrawalEntity
 import com.example.data.local.RideEntity
 import com.example.data.local.UserEntity
 import com.example.data.local.WithdrawalEntity
@@ -122,11 +125,14 @@ fun AdminDashboardScreen(
     stats: AdminOverviewStats,
     fareRates: Map<VehicleType, FareRate>,
     commissionPercent: Double,
+    defaultDistributorCommissionPercent: Double,
     adminUpiId: String,
     merchantName: String,
     allUsers: List<UserEntity>,
     allKycs: Map<String, CaptainKycEntity>,
     allWithdrawals: List<WithdrawalEntity>,
+    allDistributors: List<DistributorEntity>,
+    allDistributorWithdrawals: List<DistributorWithdrawalEntity>,
     allRides: List<RideEntity>,
     rideSearchQuery: String,
     rideFilter: AdminRideFilter,
@@ -135,6 +141,14 @@ fun AdminDashboardScreen(
     onSelectAdminTab: (AdminTab) -> Unit,
     onSelectCaptainsSubTab: (AdminCaptainsSubTab) -> Unit,
     onOpenWithdrawals: () -> Unit,
+    onOpenDistributors: () -> Unit,
+    onUpdateDefaultDistributorCommissionPercent: (Double) -> String?,
+    onCreateDistributor: (String, String, String, String, String, Double?) -> String?,
+    onUpdateDistributorCommissionRate: (DistributorEntity, Double?) -> String?,
+    onToggleDistributorStatus: (DistributorEntity) -> Unit,
+    onDeleteDistributor: (DistributorEntity) -> Unit,
+    onMarkDistributorWithdrawalPaid: (DistributorWithdrawalEntity) -> Unit,
+    onRejectDistributorWithdrawal: (DistributorWithdrawalEntity) -> Unit,
     onUpdateFareRate: (VehicleType, Int, Int) -> Unit,
     onResetFareRates: () -> Unit,
     onUpdateCommissionPercent: (Double) -> Unit,
@@ -162,9 +176,12 @@ fun AdminDashboardScreen(
             commissionPercent = commissionPercent,
             allRides = allRides,
             pendingKycCount = allKycs.values.count { it.kycStatus == CaptainKycEntity.STATUS_PENDING },
+            distributorsCount = allDistributors.size,
+            pendingDistributorWithdrawalsCount = stats.pendingDistributorWithdrawalsCount,
             cloudSyncState = cloudSyncState,
             onNavigateTab = onSelectAdminTab,
             onOpenWithdrawals = onOpenWithdrawals,
+            onOpenDistributors = onOpenDistributors,
             onCancelRideRequest = { cancelRideTarget = it },
             onVerifyRidePayment = onVerifyRidePayment,
             onSyncNow = onSyncNow,
@@ -199,11 +216,21 @@ fun AdminDashboardScreen(
             users = allUsers,
             rides = allRides,
             withdrawals = allWithdrawals,
+            distributors = allDistributors,
+            distributorWithdrawals = allDistributorWithdrawals,
+            defaultDistributorCommissionPercent = defaultDistributorCommissionPercent,
             commissionPercent = commissionPercent,
             onSubTabSelect = onSelectCaptainsSubTab,
             onToggleBlocked = onToggleCaptainBlocked,
             onMarkWithdrawalPaid = onMarkWithdrawalPaid,
             onRejectWithdrawal = onRejectWithdrawal,
+            onUpdateDefaultDistributorCommissionPercent = onUpdateDefaultDistributorCommissionPercent,
+            onCreateDistributor = onCreateDistributor,
+            onUpdateDistributorCommissionRate = onUpdateDistributorCommissionRate,
+            onToggleDistributorStatus = onToggleDistributorStatus,
+            onDeleteDistributor = onDeleteDistributor,
+            onMarkDistributorWithdrawalPaid = onMarkDistributorWithdrawalPaid,
+            onRejectDistributorWithdrawal = onRejectDistributorWithdrawal,
             modifier = modifier
         )
 
@@ -298,9 +325,12 @@ private fun AdminOverviewContent(
     commissionPercent: Double,
     allRides: List<RideEntity>,
     pendingKycCount: Int,
+    distributorsCount: Int,
+    pendingDistributorWithdrawalsCount: Int,
     cloudSyncState: CloudSyncState,
     onNavigateTab: (AdminTab) -> Unit,
     onOpenWithdrawals: () -> Unit,
+    onOpenDistributors: () -> Unit,
     onCancelRideRequest: (RideEntity) -> Unit,
     onVerifyRidePayment: (String) -> Unit,
     onSyncNow: () -> Unit,
@@ -555,6 +585,19 @@ private fun AdminOverviewContent(
                 subtitle = "Approve or block captains & view total earnings",
                 icon = Icons.Rounded.SportsMotorsports,
                 onClick = { onNavigateTab(AdminTab.CAPTAINS) }
+            )
+            QuickNavCard(
+                title = "Distributors",
+                subtitle = when {
+                    pendingDistributorWithdrawalsCount > 0 ->
+                        "$distributorsCount ID(s) · $pendingDistributorWithdrawalsCount pending payout(s)"
+                    distributorsCount > 0 ->
+                        "$distributorsCount Distributor ID(s) · Commissions, payouts & status"
+                    else ->
+                        "Create & manage Distributor IDs, commissions & payouts"
+                },
+                icon = Icons.Rounded.Storefront,
+                onClick = onOpenDistributors
             )
             QuickNavCard(
                 title = "All Rides Monitor",
@@ -925,17 +968,30 @@ private fun AdminCaptainsContent(
     users: List<UserEntity>,
     rides: List<RideEntity>,
     withdrawals: List<WithdrawalEntity>,
+    distributors: List<DistributorEntity>,
+    distributorWithdrawals: List<DistributorWithdrawalEntity>,
+    defaultDistributorCommissionPercent: Double,
     commissionPercent: Double,
     onSubTabSelect: (AdminCaptainsSubTab) -> Unit,
     onToggleBlocked: (String, String, Boolean) -> Unit,
     onMarkWithdrawalPaid: (WithdrawalEntity) -> Unit,
     onRejectWithdrawal: (WithdrawalEntity) -> Unit,
+    onUpdateDefaultDistributorCommissionPercent: (Double) -> String?,
+    onCreateDistributor: (String, String, String, String, String, Double?) -> String?,
+    onUpdateDistributorCommissionRate: (DistributorEntity, Double?) -> String?,
+    onToggleDistributorStatus: (DistributorEntity) -> Unit,
+    onDeleteDistributor: (DistributorEntity) -> Unit,
+    onMarkDistributorWithdrawalPaid: (DistributorWithdrawalEntity) -> Unit,
+    onRejectDistributorWithdrawal: (DistributorWithdrawalEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val captains = users.filter { it.userRole() == UserRole.CAPTAIN }
     val approvedCount = captains.count { !it.isBlocked }
     val blockedCount = captains.count { it.isBlocked }
     val pendingWdCount = withdrawals.count { it.status == WithdrawalEntity.STATUS_PENDING }
+    val pendingDistWdCount = distributorWithdrawals.count {
+        it.status.equals(DistributorWithdrawalEntity.STATUS_PENDING, ignoreCase = true)
+    }
 
     Box(
         modifier = modifier
@@ -951,15 +1007,19 @@ private fun AdminCaptainsContent(
         ) {
             Spacer(modifier = Modifier.height(14.dp))
             Text(
-                text = if (subTab == AdminCaptainsSubTab.CAPTAINS) "Captain Management" else "Withdrawals & Payouts",
+                text = when (subTab) {
+                    AdminCaptainsSubTab.CAPTAINS -> "Captain Management"
+                    AdminCaptainsSubTab.WITHDRAWALS -> "Withdrawals & Payouts"
+                    AdminCaptainsSubTab.DISTRIBUTORS -> "Distributors"
+                },
                 style = MaterialTheme.typography.headlineLarge,
                 color = BrandBlack
             )
             Text(
-                text = if (subTab == AdminCaptainsSubTab.CAPTAINS) {
-                    "Approve/block captains and review Cash vs UPI & commission per captain."
-                } else {
-                    "Verify Cash Collected, UPI Collected, Commission Earned & Net Payable before marking paid."
+                text = when (subTab) {
+                    AdminCaptainsSubTab.CAPTAINS -> "Approve/block captains and review Cash vs UPI & commission per captain."
+                    AdminCaptainsSubTab.WITHDRAWALS -> "Verify Cash Collected, UPI Collected, Commission Earned & Net Payable before marking paid."
+                    AdminCaptainsSubTab.DISTRIBUTORS -> "Create Distributor IDs, track team & online counts, or activate/deactivate access."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = BrandMuted
@@ -978,10 +1038,12 @@ private fun AdminCaptainsContent(
             ) {
                 AdminCaptainsSubTab.entries.forEach { tab ->
                     val selected = subTab == tab
-                    val label = if (tab == AdminCaptainsSubTab.WITHDRAWALS && pendingWdCount > 0) {
-                        "Withdrawals ($pendingWdCount)"
-                    } else {
-                        tab.label
+                    val label = when {
+                        tab == AdminCaptainsSubTab.WITHDRAWALS && pendingWdCount > 0 ->
+                            "Withdrawals ($pendingWdCount)"
+                        tab == AdminCaptainsSubTab.DISTRIBUTORS && pendingDistWdCount > 0 ->
+                            "Distributors ($pendingDistWdCount)"
+                        else -> tab.label
                     }
                     Surface(
                         onClick = { onSubTabSelect(tab) },
@@ -998,7 +1060,8 @@ private fun AdminCaptainsContent(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = if (selected) BrandYellow else BrandBlack,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1007,16 +1070,34 @@ private fun AdminCaptainsContent(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            if (subTab == AdminCaptainsSubTab.WITHDRAWALS) {
-                AdminWithdrawalsListContent(
-                    withdrawals = withdrawals,
-                    allRides = rides,
-                    commissionPercent = commissionPercent,
-                    onMarkPaid = onMarkWithdrawalPaid,
-                    onReject = onRejectWithdrawal,
-                    modifier = Modifier.weight(1f)
-                )
-            } else {
+            when (subTab) {
+                AdminCaptainsSubTab.WITHDRAWALS -> {
+                    AdminWithdrawalsListContent(
+                        withdrawals = withdrawals,
+                        allRides = rides,
+                        commissionPercent = commissionPercent,
+                        onMarkPaid = onMarkWithdrawalPaid,
+                        onReject = onRejectWithdrawal,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                AdminCaptainsSubTab.DISTRIBUTORS -> {
+                    AdminDistributorsListContent(
+                        distributors = distributors,
+                        distributorWithdrawals = distributorWithdrawals,
+                        defaultCommissionPercent = defaultDistributorCommissionPercent,
+                        allUsers = users,
+                        onUpdateDefaultCommissionPercent = onUpdateDefaultDistributorCommissionPercent,
+                        onCreateDistributor = onCreateDistributor,
+                        onUpdateDistributorCommissionRate = onUpdateDistributorCommissionRate,
+                        onToggleDistributorStatus = onToggleDistributorStatus,
+                        onDeleteDistributor = onDeleteDistributor,
+                        onMarkWithdrawalPaid = onMarkDistributorWithdrawalPaid,
+                        onRejectWithdrawal = onRejectDistributorWithdrawal,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                AdminCaptainsSubTab.CAPTAINS -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Surface(shape = RoundedCornerShape(50), color = BrandBlack) {
                         Text(
@@ -1088,6 +1169,7 @@ private fun AdminCaptainsContent(
                             )
                         }
                     }
+                }
                 }
             }
         }

@@ -22,6 +22,8 @@ data class UserEntity(
     val locationUpdatedAt: Long = 0L,
     val isBlocked: Boolean = false,
     val earnings: Int = 0,
+    val distributorId: String = "",
+    val loginPin: String = "",
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     val isApproved: Boolean
@@ -163,6 +165,7 @@ data class CaptainKycEntity(
 data class PlatformSettingsEntity(
     @PrimaryKey val id: Int = 1,
     val commissionPercent: Double = 10.0,
+    val defaultDistributorCommissionPercent: Double = 2.0,
     val adminUpiId: String = "6294363152@slc",
     val merchantName: String = "Hepi Terabel",
     val updatedAt: Long = 1L
@@ -194,3 +197,60 @@ data class WithdrawalEntity(
     }
 }
 
+@Entity(tableName = "distributors")
+data class DistributorEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val phone: String,
+    val area: String,
+    val username: String,
+    val password: String,
+    val status: String = STATUS_ACTIVE, // active | inactive
+    val commissionRate: Double? = null, // null = use global default Distributor Commission %
+    val walletBalance: Double = 0.0,
+    val totalEarned: Double = 0.0,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    val isActive: Boolean
+        get() = status.equals(STATUS_ACTIVE, ignoreCase = true)
+
+    fun effectiveCommissionRate(globalDefault: Double): Double =
+        (commissionRate ?: globalDefault).coerceIn(0.0, 50.0)
+
+    companion object {
+        const val STATUS_ACTIVE = "active"
+        const val STATUS_INACTIVE = "inactive"
+    }
+}
+
+@Entity(tableName = "distributor_earnings")
+data class DistributorEarningEntity(
+    @PrimaryKey val id: String, // "${distributorId}_${rideId}"
+    val distributorId: String,
+    val rideId: String,
+    val captainName: String,
+    val rideFare: Int,
+    val commissionRate: Double,
+    val commissionAmount: Double,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "distributor_withdrawals")
+data class DistributorWithdrawalEntity(
+    @PrimaryKey val id: String,
+    val distributorId: String,
+    val distributorName: String,
+    val amount: Double,
+    val upiId: String,
+    val status: String = STATUS_PENDING, // Pending | Paid | Rejected
+    val requestedAt: Long = System.currentTimeMillis(),
+    val paidAt: Long? = null,
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    companion object {
+        const val STATUS_PENDING = "Pending"
+        const val STATUS_PAID = "Paid"
+        const val STATUS_REJECTED = "Rejected"
+    }
+}

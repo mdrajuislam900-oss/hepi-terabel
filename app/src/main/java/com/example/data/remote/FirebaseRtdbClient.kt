@@ -1,6 +1,9 @@
 package com.example.data.remote
 
 import com.example.data.local.CaptainKycEntity
+import com.example.data.local.DistributorEarningEntity
+import com.example.data.local.DistributorEntity
+import com.example.data.local.DistributorWithdrawalEntity
 import com.example.data.local.FareRateEntity
 import com.example.data.local.PlatformSettingsEntity
 import com.example.data.local.RideEntity
@@ -8,6 +11,7 @@ import com.example.data.local.UserEntity
 import com.example.data.local.WithdrawalEntity
 import com.example.data.model.DEFAULT_ADMIN_UPI_ID
 import com.example.data.model.DEFAULT_COMMISSION_PERCENT
+import com.example.data.model.DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT
 import com.example.data.model.DEFAULT_MERCHANT_NAME
 import com.example.data.model.PaymentMethod
 import com.example.data.model.RideStatus
@@ -43,7 +47,10 @@ data class RemoteSnapshot(
     val rides: List<RideEntity>,
     val fareRates: List<FareRateEntity>,
     val settings: PlatformSettingsEntity?,
-    val withdrawals: List<WithdrawalEntity>
+    val withdrawals: List<WithdrawalEntity>,
+    val distributors: List<DistributorEntity> = emptyList(),
+    val distributorEarnings: List<DistributorEarningEntity> = emptyList(),
+    val distributorWithdrawals: List<DistributorWithdrawalEntity> = emptyList()
 )
 
 sealed class FetchResult<out T> {
@@ -99,12 +106,20 @@ class FirebaseRtdbClient(
             val captainsResult = getJson("captains")
             val captainsObj = (captainsResult as? FetchResult.Success)?.data
 
+            val distributorsResult = getJson("distributors")
+            val distributorsObj = (distributorsResult as? FetchResult.Success)?.data
+
+            val distWithdrawalsResult = getJson("distributorWithdrawals")
+            val distWithdrawalsObj = (distWithdrawalsResult as? FetchResult.Success)?.data
+
             val (parsedUsers, kycs) = parseUsersAndKycs((usersResult as FetchResult.Success).data)
             val users = mergeCaptainsNode(parsedUsers, kycs, captainsObj)
             val rides = parseRides((ridesResult as FetchResult.Success).data)
             val rates = parseFareRates((faresResult as FetchResult.Success).data)
             val settings = parseSettings((settingsResult as FetchResult.Success).data)
             val withdrawals = parseWithdrawals((withdrawalsResult as FetchResult.Success).data)
+            val (distributors, distEarnings) = parseDistributorsAndEarnings(distributorsObj)
+            val distWithdrawals = parseDistributorWithdrawals(distWithdrawalsObj)
 
             FetchResult.Success(
                 RemoteSnapshot(
@@ -113,7 +128,10 @@ class FirebaseRtdbClient(
                     rides = rides,
                     fareRates = rates,
                     settings = settings,
-                    withdrawals = withdrawals
+                    withdrawals = withdrawals,
+                    distributors = distributors,
+                    distributorEarnings = distEarnings,
+                    distributorWithdrawals = distWithdrawals
                 )
             )
         } catch (e: IOException) {
@@ -160,6 +178,8 @@ class FirebaseRtdbClient(
                 put("isOnline", user.isOnline)
                 put("isApproved", !user.isBlocked)
                 put("kycStatus", kycStatus.lowercase(Locale.US))
+                if (user.distributorId.isNotBlank()) put("distributorId", user.distributorId)
+                if (user.loginPin.isNotBlank()) put("loginPin", user.loginPin)
                 put("updatedAt", user.updatedAt)
             }
         )
@@ -265,11 +285,21 @@ class FirebaseRtdbClient(
             }
         )
 
+    suspend fun putDistributorCommissionDefault(settings: PlatformSettingsEntity): FetchResult<Unit> =
+        patchJson(
+            "settings",
+            JSONObject().apply {
+                put("defaultDistributorCommissionPercent", settings.defaultDistributorCommissionPercent)
+                put("updatedAt", settings.updatedAt)
+            }
+        )
+
     suspend fun putAllSettings(settings: PlatformSettingsEntity): FetchResult<Unit> =
         patchJson(
             "settings",
             JSONObject().apply {
                 put("commissionPercent", settings.commissionPercent)
+                put("defaultDistributorCommissionPercent", settings.defaultDistributorCommissionPercent)
                 put("adminUpiId", settings.adminUpiId)
                 put("merchantName", settings.merchantName)
                 put("updatedAt", settings.updatedAt)
@@ -278,6 +308,98 @@ class FirebaseRtdbClient(
 
     suspend fun putWithdrawal(withdrawal: WithdrawalEntity): FetchResult<Unit> =
         putJson("withdrawals/${withdrawal.id}", withdrawal.toJson())
+
+    suspend fun fetchDistributors(): FetchResult<List<DistributorEntity>> =
+        withContext(Dispatchers.IO) {
+            try {
+                when (val result = getJson("distributors")) {
+                    is FetchResult.Success -> FetchResult.Success(parseDistributorsAndEarnings(result.data).first)
+                    is FetchResult.PermissionDenied -> result
+                    is FetchResult.Failure -> result
+                }
+            } catch (e: IOException) {
+                FetchResult.Failure(e.message ?: "Network error")
+            } catch (e: Exception) {
+                FetchResult.Failure(e.message ?: "Parse error")
+            }
+        }
+
+    suspend fun putDistributor(distributor: DistributorEntity): FetchResult<Unit> =
+        patchJson("distributors/${distributor.id}", distributor.toJson())
+
+    suspend fun patchDistributorCommissionRate(
+        id: String,
+        commissionRate: Double?,
+        updatedAt: Long
+    ): FetchResult<Unit> =
+        patchJson(
+            "distributors/$id",
+            JSONObject().apply {
+                if (commissionRate != null) {
+                    put("commissionRate", commissionRate)
+                } else {
+                    put("commissionRate", JSONObject.NULL)
+                }
+                put("updatedAt", updatedAt)
+            }
+        )
+
+    suspend fun patchDistributorWallet(
+        id: String,
+        walletBalance: Double,
+        totalEarned: Double,
+        updatedAt: Long
+    ): FetchResult<Unit> =
+        patchJson(
+            "distributors/$id",
+            JSONObject().apply {
+                put("walletBalance", walletBalance)
+                put("totalEarned", totalEarned)
+                put("updatedAt", updatedAt)
+            }
+        )
+
+    suspend fun putDistributorEarning(earning: DistributorEarningEntity): FetchResult<Unit> =
+        putJson("distributors/${earning.distributorId}/earnings/${earning.rideId}", earning.toJson())
+
+    suspend fun putDistributorWithdrawal(withdrawal: DistributorWithdrawalEntity): FetchResult<Unit> =
+        putJson("distributorWithdrawals/${withdrawal.id}", withdrawal.toJson())
+
+    suspend fun patchDistributorStatus(
+        id: String,
+        status: String,
+        updatedAt: Long
+    ): FetchResult<Unit> =
+        patchJson(
+            "distributors/$id",
+            JSONObject().apply {
+                put("status", status.lowercase(Locale.US))
+                put("updatedAt", updatedAt)
+            }
+        )
+
+    suspend fun deleteDistributor(id: String): FetchResult<Unit> =
+        withContext(Dispatchers.IO) {
+            try {
+                val request = Request.Builder()
+                    .url(endpoint("distributors/$id"))
+                    .delete()
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    when {
+                        response.code == 401 || response.code == 403 ->
+                            FetchResult.PermissionDenied(response.code)
+                        !response.isSuccessful ->
+                            FetchResult.Failure("HTTP ${response.code}")
+                        else -> FetchResult.Success(Unit)
+                    }
+                }
+            } catch (e: IOException) {
+                FetchResult.Failure(e.message ?: "Network error")
+            } catch (e: Exception) {
+                FetchResult.Failure(e.message ?: "Delete error")
+            }
+        }
 
     private fun getJson(path: String): FetchResult<JSONObject?> {
         val request = Request.Builder()
@@ -370,6 +492,8 @@ class FirebaseRtdbClient(
                     locationUpdatedAt = locUpdated,
                     isBlocked = isBlocked,
                     earnings = item.optInt("earnings", 0),
+                    distributorId = item.optString("distributorId", "").trim(),
+                    loginPin = item.optString("loginPin", "").trim(),
                     updatedAt = item.optLong("updatedAt", 0L)
                 )
             )
@@ -406,6 +530,9 @@ class FirebaseRtdbClient(
                 val capLocTs = locObj?.optLong("lastUpdated", 0L) ?: 0L
                 val capUpdatedAt = cap.optLong("updatedAt", 0L)
 
+                val capDistributorId = cap.optString("distributorId", "").trim()
+                val capLoginPin = cap.optString("loginPin", "").trim()
+
                 if (existing != null) {
                     val useCapLoc = capLat != null && capLng != null && capLocTs >= existing.locationUpdatedAt
                     userMap[phone] = existing.copy(
@@ -416,7 +543,26 @@ class FirebaseRtdbClient(
                         liveLat = if (useCapLoc) capLat else existing.liveLat,
                         liveLng = if (useCapLoc) capLng else existing.liveLng,
                         locationUpdatedAt = if (useCapLoc) capLocTs else existing.locationUpdatedAt,
+                        distributorId = capDistributorId.ifBlank { existing.distributorId },
+                        loginPin = capLoginPin.ifBlank { existing.loginPin },
                         updatedAt = maxOf(existing.updatedAt, capUpdatedAt)
+                    )
+                } else {
+                    userMap[phone] = UserEntity(
+                        phone = phone,
+                        name = cap.optString("name", "Captain"),
+                        role = UserRole.CAPTAIN.name,
+                        vehicleNumber = capVehNum,
+                        vehicleType = capVeh,
+                        profilePhotoBase64 = capPhoto,
+                        isOnline = capOnline,
+                        liveLat = capLat,
+                        liveLng = capLng,
+                        locationUpdatedAt = capLocTs,
+                        isBlocked = if (cap.has("isApproved")) !cap.optBoolean("isApproved", true) else false,
+                        distributorId = capDistributorId,
+                        loginPin = capLoginPin,
+                        updatedAt = capUpdatedAt
                     )
                 }
             }
@@ -596,13 +742,22 @@ class FirebaseRtdbClient(
 
     private fun parseSettings(obj: JSONObject?): PlatformSettingsEntity? {
         if (obj == null) return null
-        val hasAny = obj.has("commissionPercent") || obj.has("adminUpiId") || obj.has("merchantName")
+        val hasAny = obj.has("commissionPercent") ||
+            obj.has("defaultDistributorCommissionPercent") ||
+            obj.has("adminUpiId") ||
+            obj.has("merchantName")
         if (!hasAny) return null
         val pct = if (obj.has("commissionPercent")) {
             obj.optDouble("commissionPercent", DEFAULT_COMMISSION_PERCENT)
                 .takeIf { !it.isNaN() }?.coerceIn(0.0, 90.0) ?: DEFAULT_COMMISSION_PERCENT
         } else {
             DEFAULT_COMMISSION_PERCENT
+        }
+        val distDefaultPct = if (obj.has("defaultDistributorCommissionPercent")) {
+            obj.optDouble("defaultDistributorCommissionPercent", DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT)
+                .takeIf { !it.isNaN() }?.coerceIn(0.0, 50.0) ?: DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT
+        } else {
+            DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT
         }
         val adminUpi = obj.optString("adminUpiId", DEFAULT_ADMIN_UPI_ID)
             .trim()
@@ -618,6 +773,7 @@ class FirebaseRtdbClient(
         return PlatformSettingsEntity(
             id = 1,
             commissionPercent = pct,
+            defaultDistributorCommissionPercent = distDefaultPct,
             adminUpiId = adminUpi,
             merchantName = merchant,
             updatedAt = updated
@@ -678,6 +834,8 @@ class FirebaseRtdbClient(
         put("vehicleNumber", vehicleNumber)
         if (vehicleType.isNotBlank()) put("vehicleType", vehicleType.lowercase(Locale.US))
         if (profilePhotoBase64.isNotBlank()) put("profilePhotoBase64", profilePhotoBase64)
+        if (distributorId.isNotBlank()) put("distributorId", distributorId)
+        if (loginPin.isNotBlank()) put("loginPin", loginPin)
         put("isOnline", isOnline)
         put("isApproved", !isBlocked)
         put("earnings", earnings)
@@ -789,6 +947,136 @@ class FirebaseRtdbClient(
         put("timestamp", requestedAt)
         put("requestedAt", requestedAt)
         put("processedAt", processedAt ?: JSONObject.NULL)
+        put("updatedAt", updatedAt)
+    }
+
+    private fun parseDistributorsAndEarnings(
+        obj: JSONObject?
+    ): Pair<List<DistributorEntity>, List<DistributorEarningEntity>> {
+        if (obj == null) return emptyList<DistributorEntity>() to emptyList()
+        val list = mutableListOf<DistributorEntity>()
+        val earnings = mutableListOf<DistributorEarningEntity>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val item = obj.optJSONObject(key) ?: continue
+            val id = item.optString("id", key).trim().ifBlank { key }
+            val username = item.optString("username", id).trim().ifBlank { id }
+            val createdAt = item.optLong("createdAt", System.currentTimeMillis())
+            val customRate = if (item.has("commissionRate") && !item.isNull("commissionRate")) {
+                item.optDouble("commissionRate").takeIf { !it.isNaN() && it >= 0.0 }
+            } else {
+                null
+            }
+            list.add(
+                DistributorEntity(
+                    id = id,
+                    name = item.optString("name", username),
+                    phone = item.optString("phone", ""),
+                    area = item.optString("area", ""),
+                    username = username,
+                    password = item.optString("password", ""),
+                    status = item.optString("status", DistributorEntity.STATUS_ACTIVE).lowercase(Locale.US),
+                    commissionRate = customRate,
+                    walletBalance = item.optDouble("walletBalance", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                    totalEarned = item.optDouble("totalEarned", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                    createdAt = createdAt,
+                    updatedAt = item.optLong("updatedAt", createdAt)
+                )
+            )
+            item.optJSONObject("earnings")?.let { earningsObj ->
+                val eKeys = earningsObj.keys()
+                while (eKeys.hasNext()) {
+                    val rideKey = eKeys.next()
+                    val e = earningsObj.optJSONObject(rideKey) ?: continue
+                    val rideId = e.optString("rideId", rideKey).ifBlank { rideKey }
+                    earnings.add(
+                        DistributorEarningEntity(
+                            id = "${id}_$rideId",
+                            distributorId = id,
+                            rideId = rideId,
+                            captainName = e.optString("captainName", "Captain"),
+                            rideFare = e.optInt("rideFare", 0),
+                            commissionRate = e.optDouble("commissionRate", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                            commissionAmount = e.optDouble("commissionAmount", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                            timestamp = e.optLong("timestamp", createdAt)
+                        )
+                    )
+                }
+            }
+        }
+        return list.sortedByDescending { it.createdAt } to earnings.sortedByDescending { it.timestamp }
+    }
+
+    private fun parseDistributorWithdrawals(obj: JSONObject?): List<DistributorWithdrawalEntity> {
+        if (obj == null) return emptyList()
+        val list = mutableListOf<DistributorWithdrawalEntity>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val item = obj.optJSONObject(key) ?: continue
+            val id = item.optString("id", key).ifBlank { key }
+            val requestedAt = item.optLong("requestedAt", System.currentTimeMillis())
+            val rawStatus = item.optString("status", DistributorWithdrawalEntity.STATUS_PENDING).lowercase(Locale.US)
+            val normalizedStatus = when (rawStatus) {
+                "paid" -> DistributorWithdrawalEntity.STATUS_PAID
+                "rejected" -> DistributorWithdrawalEntity.STATUS_REJECTED
+                else -> DistributorWithdrawalEntity.STATUS_PENDING
+            }
+            list.add(
+                DistributorWithdrawalEntity(
+                    id = id,
+                    distributorId = item.optString("distributorId", ""),
+                    distributorName = item.optString("distributorName", "Distributor"),
+                    amount = item.optDouble("amount", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                    upiId = item.optString("upiId", ""),
+                    status = normalizedStatus,
+                    requestedAt = requestedAt,
+                    paidAt = if (item.has("paidAt") && !item.isNull("paidAt")) item.optLong("paidAt") else null,
+                    updatedAt = item.optLong("updatedAt", requestedAt)
+                )
+            )
+        }
+        return list.sortedByDescending { it.requestedAt }
+    }
+
+    private fun DistributorEntity.toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("phone", phone)
+        put("area", area)
+        put("username", username)
+        put("password", password)
+        put("status", status.lowercase(Locale.US))
+        if (commissionRate != null) {
+            put("commissionRate", commissionRate)
+        } else {
+            put("commissionRate", JSONObject.NULL)
+        }
+        put("walletBalance", walletBalance)
+        put("totalEarned", totalEarned)
+        put("createdAt", createdAt)
+        put("updatedAt", updatedAt)
+    }
+
+    private fun DistributorEarningEntity.toJson(): JSONObject = JSONObject().apply {
+        put("rideId", rideId)
+        put("captainName", captainName)
+        put("rideFare", rideFare)
+        put("commissionRate", commissionRate)
+        put("commissionAmount", commissionAmount)
+        put("timestamp", timestamp)
+    }
+
+    private fun DistributorWithdrawalEntity.toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("distributorId", distributorId)
+        put("distributorName", distributorName)
+        put("amount", amount)
+        put("upiId", upiId)
+        put("status", status)
+        put("requestedAt", requestedAt)
+        put("paidAt", paidAt ?: JSONObject.NULL)
         put("updatedAt", updatedAt)
     }
 

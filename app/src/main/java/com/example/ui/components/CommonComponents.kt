@@ -3,6 +3,8 @@ package com.example.ui.components
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +26,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -108,10 +112,29 @@ fun BrandLogoImage(
 fun BrandLogoMark(
     modifier: Modifier = Modifier,
     darkText: Boolean = true,
-    compact: Boolean = false
+    compact: Boolean = false,
+    onSecretMultiTap: (() -> Unit)? = null
 ) {
+    val tapTimestamps = remember { mutableStateListOf<Long>() }
+    val secretTapModifier = if (onSecretMultiTap != null) {
+        Modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null
+        ) {
+            val now = System.currentTimeMillis()
+            tapTimestamps.removeAll { now - it > 3_000L }
+            tapTimestamps.add(now)
+            if (tapTimestamps.size >= 5) {
+                tapTimestamps.clear()
+                onSecretMultiTap()
+            }
+        }
+    } else {
+        Modifier
+    }
+
     Row(
-        modifier = modifier,
+        modifier = modifier.then(secretTapModifier),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)
     ) {

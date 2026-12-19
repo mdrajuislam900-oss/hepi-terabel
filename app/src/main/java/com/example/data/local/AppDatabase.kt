@@ -13,9 +13,12 @@ import androidx.room.RoomDatabase
         FareRateEntity::class,
         CaptainKycEntity::class,
         PlatformSettingsEntity::class,
-        WithdrawalEntity::class
+        WithdrawalEntity::class,
+        DistributorEntity::class,
+        DistributorEarningEntity::class,
+        DistributorWithdrawalEntity::class
     ],
-    version = 8,
+    version = 10,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

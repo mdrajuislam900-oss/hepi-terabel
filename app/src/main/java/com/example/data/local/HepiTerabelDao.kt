@@ -286,5 +286,79 @@ interface HepiTerabelDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWithdrawal(withdrawal: WithdrawalEntity)
-}
 
+    // Distributors (/distributors/{distributorId})
+    @Query("SELECT * FROM distributors ORDER BY createdAt DESC")
+    fun observeAllDistributors(): Flow<List<DistributorEntity>>
+
+    @Query("SELECT * FROM distributors ORDER BY createdAt DESC")
+    suspend fun getAllDistributorsList(): List<DistributorEntity>
+
+    @Query("SELECT * FROM distributors WHERE id = :id LIMIT 1")
+    suspend fun getDistributorById(id: String): DistributorEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDistributor(distributor: DistributorEntity)
+
+    @Query("UPDATE distributors SET status = :status, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateDistributorStatus(
+        id: String,
+        status: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("DELETE FROM distributors WHERE id = :id")
+    suspend fun deleteDistributorById(id: String)
+
+    @Query("UPDATE distributors SET commissionRate = :rate, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateDistributorCommissionRate(
+        id: String,
+        rate: Double?,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query(
+        """
+        UPDATE distributors
+        SET walletBalance = :walletBalance,
+            totalEarned = :totalEarned,
+            updatedAt = :updatedAt
+        WHERE id = :id
+        """
+    )
+    suspend fun updateDistributorWallet(
+        id: String,
+        walletBalance: Double,
+        totalEarned: Double,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    // Distributor Earnings (/distributors/{distributorId}/earnings/{rideId})
+    @Query("SELECT * FROM distributor_earnings ORDER BY timestamp DESC")
+    fun observeAllDistributorEarnings(): Flow<List<DistributorEarningEntity>>
+
+    @Query("SELECT * FROM distributor_earnings WHERE distributorId = :distributorId ORDER BY timestamp DESC")
+    fun observeDistributorEarnings(distributorId: String): Flow<List<DistributorEarningEntity>>
+
+    @Query("SELECT * FROM distributor_earnings ORDER BY timestamp DESC")
+    suspend fun getAllDistributorEarningsList(): List<DistributorEarningEntity>
+
+    @Query("SELECT * FROM distributor_earnings WHERE distributorId = :distributorId AND rideId = :rideId LIMIT 1")
+    suspend fun getDistributorEarningByRide(distributorId: String, rideId: String): DistributorEarningEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDistributorEarning(earning: DistributorEarningEntity)
+
+    // Distributor Withdrawals (/distributorWithdrawals/{withdrawalId})
+    @Query("SELECT * FROM distributor_withdrawals ORDER BY requestedAt DESC")
+    fun observeAllDistributorWithdrawals(): Flow<List<DistributorWithdrawalEntity>>
+
+    @Query("SELECT * FROM distributor_withdrawals ORDER BY requestedAt DESC")
+    suspend fun getAllDistributorWithdrawalsList(): List<DistributorWithdrawalEntity>
+
+    @Query("SELECT * FROM distributor_withdrawals WHERE id = :id LIMIT 1")
+    suspend fun getDistributorWithdrawalById(id: String): DistributorWithdrawalEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDistributorWithdrawal(withdrawal: DistributorWithdrawalEntity)
+}

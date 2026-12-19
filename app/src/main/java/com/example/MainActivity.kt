@@ -66,6 +66,8 @@ import com.example.ui.MainTab
 import com.example.ui.screens.AdminDashboardScreen
 import com.example.ui.screens.CaptainDashboardScreen
 import com.example.ui.screens.CaptainKycScreen
+import com.example.ui.screens.DistributorDashboardScreen
+import com.example.ui.screens.DistributorLoginScreen
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.RiderDashboardScreen
@@ -176,6 +178,53 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
         return
     }
 
+    // Dedicated Hidden Distributor Login Screen (opened via 5 taps on logo within 3s)
+    if (uiState.isDistributorLoginOpen) {
+        Scaffold(
+            containerColor = BrandBlack,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            contentWindowInsets = WindowInsets(0, 0, 0, 0)
+        ) { innerPadding ->
+            DistributorLoginScreen(
+                draft = uiState.distributorLoginDraft,
+                onUsernameChange = viewModel::updateDistributorLoginUsername,
+                onPasswordChange = viewModel::updateDistributorLoginPassword,
+                onSignIn = viewModel::loginAsDistributor,
+                onBack = viewModel::dismissDistributorLogin,
+                modifier = Modifier.padding(innerPadding)
+            )
+        }
+        return
+    }
+
+    // Dedicated Distributor Panel Shell (strictly scoped to logged-in Distributor ID)
+    val activeDistributor = uiState.activeDistributor
+    if (activeDistributor != null) {
+        Scaffold(
+            containerColor = SurfacePage,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            contentWindowInsets = WindowInsets(0, 0, 0, 0)
+        ) { innerPadding ->
+            DistributorDashboardScreen(
+                distributor = activeDistributor,
+                teamUsers = uiState.distributorTeamUsers,
+                onlineUsers = uiState.distributorOnlineUsers,
+                earnings = uiState.currentDistributorEarnings,
+                withdrawals = uiState.currentDistributorWithdrawals,
+                defaultCommissionPercent = uiState.defaultDistributorCommissionPercent,
+                allKycs = uiState.allKycs,
+                selectedTab = uiState.distributorTab,
+                onSelectTab = viewModel::selectDistributorTab,
+                onRegisterCaptain = viewModel::registerCaptainByDistributor,
+                onRequestWithdrawal = viewModel::requestDistributorWithdrawal,
+                onSyncNow = viewModel::syncNow,
+                onLogout = viewModel::logoutDistributor,
+                modifier = Modifier.padding(innerPadding)
+            )
+        }
+        return
+    }
+
     val currentUser = uiState.currentUser
     if (currentUser == null) {
         Scaffold(
@@ -196,6 +245,7 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                 onAdminPasswordChange = viewModel::updateAdminPassword,
                 onAdminSignIn = viewModel::loginAsAdmin,
                 onDismissAdminModal = viewModel::dismissAdminModal,
+                onLogoSecretTap = viewModel::openDistributorLogin,
                 modifier = Modifier.padding(innerPadding)
             )
         }
@@ -261,11 +311,14 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                     stats = uiState.adminStats,
                     fareRates = uiState.fareRates,
                     commissionPercent = uiState.commissionPercent,
+                    defaultDistributorCommissionPercent = uiState.defaultDistributorCommissionPercent,
                     adminUpiId = uiState.adminUpiId,
                     merchantName = uiState.merchantName,
                     allUsers = uiState.allUsers,
                     allKycs = uiState.allKycs,
                     allWithdrawals = uiState.allWithdrawals,
+                    allDistributors = uiState.allDistributors,
+                    allDistributorWithdrawals = uiState.allDistributorWithdrawals,
                     allRides = uiState.allRides,
                     rideSearchQuery = uiState.adminRideSearchQuery,
                     rideFilter = uiState.adminRideFilter,
@@ -274,6 +327,14 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                     onSelectAdminTab = viewModel::selectAdminTab,
                     onSelectCaptainsSubTab = viewModel::selectAdminCaptainsSubTab,
                     onOpenWithdrawals = viewModel::openAdminWithdrawals,
+                    onOpenDistributors = viewModel::openAdminDistributors,
+                    onUpdateDefaultDistributorCommissionPercent = viewModel::updateDefaultDistributorCommissionPercent,
+                    onCreateDistributor = viewModel::createDistributor,
+                    onUpdateDistributorCommissionRate = viewModel::updateDistributorCommissionRate,
+                    onToggleDistributorStatus = viewModel::toggleDistributorStatus,
+                    onDeleteDistributor = viewModel::deleteDistributor,
+                    onMarkDistributorWithdrawalPaid = viewModel::markDistributorWithdrawalPaid,
+                    onRejectDistributorWithdrawal = viewModel::rejectDistributorWithdrawal,
                     onUpdateFareRate = viewModel::updateFareRate,
                     onResetFareRates = viewModel::resetFareRates,
                     onUpdateCommissionPercent = viewModel::updateCommissionPercent,
@@ -406,7 +467,8 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                             onMatchDemoCaptain = viewModel::matchDemoCaptainNow,
                             onCancelRide = viewModel::cancelRide,
                             onCompleteRide = { id, fare -> viewModel.completeRide(id, fare, isCaptain = false) },
-                            onCallCaptain = { _, phone -> openPhoneDialer(context, phone) }
+                            onCallCaptain = { _, phone -> openPhoneDialer(context, phone) },
+                            onLogoSecretTap = viewModel::openDistributorLogin
                         )
                     } else {
                         val captainKyc = uiState.currentCaptainKyc
@@ -447,7 +509,8 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                                 onCancelRide = viewModel::cancelRide,
                                 onVerifyRidePayment = viewModel::verifyRidePayment,
                                 onCreateDemoRequest = viewModel::simulateIncomingRequest,
-                                onCallRider = { _, phone -> openPhoneDialer(context, phone) }
+                                onCallRider = { _, phone -> openPhoneDialer(context, phone) },
+                                onLogoSecretTap = viewModel::openDistributorLogin
                             )
                         }
                     }
