@@ -13,19 +13,41 @@ class HepiTerabelApplication : Application() {
     }
 
     companion object {
+        @Volatile
+        var lastInitError: Throwable? = null
+            private set
+
         fun ensureFirebaseInitialized(context: Context): FirebaseApp? {
             val appContext = context.applicationContext ?: context
             val existing = FirebaseApp.getApps(appContext).firstOrNull()
-            if (existing != null) return existing
+            if (existing != null) {
+                lastInitError = null
+                return existing
+            }
 
-            return runCatching {
+            return try {
                 val options = FirebaseOptions.fromResource(appContext)
-                if (options != null) {
+                val app = if (options != null) {
                     FirebaseApp.initializeApp(appContext, options)
                 } else {
                     FirebaseApp.initializeApp(appContext)
                 }
-            }.getOrNull()
+                lastInitError = null
+                app
+            } catch (t: Throwable) {
+                lastInitError = t
+                null
+            }
+        }
+
+        fun hasGoogleAppIdResource(context: Context): Boolean {
+            val appContext = context.applicationContext ?: context
+            val resId = appContext.resources.getIdentifier(
+                "google_app_id",
+                "string",
+                appContext.packageName
+            )
+            return resId != 0 && appContext.getString(resId).isNotBlank()
         }
     }
 }
