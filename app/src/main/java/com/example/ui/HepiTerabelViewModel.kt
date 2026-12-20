@@ -18,6 +18,7 @@ import com.example.data.local.WithdrawalEntity
 import com.example.data.model.AppUpdateConfig
 import com.example.data.model.CaptainWalletBreakdown
 import com.example.data.model.DEFAULT_ADMIN_UPI_ID
+import com.example.data.model.isUpdateAvailable
 import com.example.data.model.DEFAULT_COMMISSION_PERCENT
 import com.example.data.model.DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT
 import com.example.data.model.DEFAULT_FARE_RATES
@@ -792,7 +793,7 @@ class HepiTerabelViewModel(
         _adminCaptainsSubTab.value = subTab
     }
 
-    // --- Automatic In-App Update Config (/app_config/latest_update) ---
+    // --- Automatic In-App Update Config (/app_config/latest_update, fallback /appConfig/latestVersion) ---
     fun checkForAppUpdate(notifyIfUpToDate: Boolean = false) {
         viewModelScope.launch {
             when (val result = repository.fetchLatestUpdateConfig()) {
@@ -804,16 +805,16 @@ class HepiTerabelViewModel(
                     }
                     if (notifyIfUpToDate) {
                         if (config == null) {
-                            emitMessage("No update config found yet at /app_config/latest_update")
-                        } else if (config.versionCode > BuildConfig.VERSION_CODE) {
+                            emitMessage("No update config found at /app_config/latest_update or /appConfig/latestVersion")
+                        } else if (isUpdateAvailable(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME, config)) {
                             emitMessage("Update v${config.versionName} (code ${config.versionCode}) is live")
                         } else {
-                            emitMessage("Config loaded: v${config.versionName} (code ${config.versionCode})")
+                            emitMessage("Up to date · Config v${config.versionName} (code ${config.versionCode})")
                         }
                     }
                 }
                 is FetchResult.PermissionDenied -> {
-                    if (notifyIfUpToDate) emitMessage("RTDB permission denied reading /app_config/latest_update")
+                    if (notifyIfUpToDate) emitMessage("RTDB permission denied reading update config")
                 }
                 is FetchResult.Failure -> {
                     if (notifyIfUpToDate) emitMessage("Could not load update config: ${result.message}")
@@ -826,6 +827,10 @@ class HepiTerabelViewModel(
         val current = _latestUpdateConfig.value
         if (current?.forceUpdate == true) return
         _isUpdateDialogDismissed.value = true
+    }
+
+    fun reopenUpdateDialog() {
+        _isUpdateDialogDismissed.value = false
     }
 
     fun saveAppUpdateConfig(
@@ -852,7 +857,7 @@ class HepiTerabelViewModel(
             when (result) {
                 is FetchResult.Success -> {
                     _latestUpdateConfig.value = config
-                    if (config.versionCode > BuildConfig.VERSION_CODE) {
+                    if (isUpdateAvailable(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME, config)) {
                         _isUpdateDialogDismissed.value = false
                     }
                     onError(null)

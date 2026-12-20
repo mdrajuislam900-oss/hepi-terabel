@@ -16,7 +16,10 @@ import com.example.data.model.DEFAULT_COMMISSION_PERCENT
 import com.example.data.model.DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT
 import com.example.data.model.DEFAULT_MERCHANT_NAME
 import com.example.data.model.DEFAULT_UPDATE_APK_URL
+import com.example.data.model.DEFAULT_UPDATE_RELEASE_NOTES
 import com.example.data.model.PaymentMethod
+import com.example.data.model.UPDATE_CONFIG_FALLBACK_RTDB_PATH
+import com.example.data.model.UPDATE_CONFIG_RTDB_PATH
 import com.example.data.model.RideChatMessage
 import com.example.data.model.RideStatus
 import com.example.data.model.UserRole
@@ -334,30 +337,36 @@ class FirebaseRtdbClient(
     suspend fun fetchLatestUpdateConfig(): FetchResult<AppUpdateConfig?> =
         withContext(Dispatchers.IO) {
             try {
-                when (val result = getJson("app_config/latest_update")) {
+                var lastFailure: FetchResult<Nothing>? = null
+
+                when (val primary = getJson(UPDATE_CONFIG_RTDB_PATH)) {
                     is FetchResult.Success -> {
-                        val obj = result.data ?: return@withContext FetchResult.Success(null)
-                        val versionCode = obj.optInt("versionCode", 1)
-                        val versionName = obj.optString("versionName", "1.0").ifBlank { "1.0" }
-                        val updateUrl = obj.optString("updateUrl", DEFAULT_UPDATE_APK_URL)
-                            .ifBlank { DEFAULT_UPDATE_APK_URL }
-                        val releaseNotes = obj.optString("releaseNotes", "New features and bug fixes")
-                            .ifBlank { "New features and bug fixes" }
-                        val forceUpdate = obj.optBoolean("forceUpdate", false)
-                        val updatedAt = obj.optLong("updatedAt", 0L)
-                        FetchResult.Success(
-                            AppUpdateConfig(
-                                versionCode = versionCode,
-                                versionName = versionName,
-                                updateUrl = updateUrl,
-                                releaseNotes = releaseNotes,
-                                forceUpdate = forceUpdate,
-                                updatedAt = updatedAt
+                        primary.data?.let { obj ->
+                            return@withContext FetchResult.Success(
+                                parseUpdateConfigObject(obj, UPDATE_CONFIG_RTDB_PATH)
                             )
-                        )
+                        }
                     }
-                    is FetchResult.PermissionDenied -> result
-                    is FetchResult.Failure -> result
+                    is FetchResult.PermissionDenied -> lastFailure = primary
+                    is FetchResult.Failure -> lastFailure = primary
+                }
+
+                // Fallback path: /appConfig/latestVersion (supports object, string "1.1", or int 2)
+                when (val fallback = getRawText(UPDATE_CONFIG_FALLBACK_RTDB_PATH)) {
+                    is FetchResult.Success -> {
+                        val raw = fallback.data?.trim().orEmpty()
+                        if (raw.isEmpty() || raw == "null") {
+                            return@withContext lastFailure ?: FetchResult.Success(null)
+                        }
+                        val parsed = parseFallbackUpdateConfig(raw)
+                        return@withContext FetchResult.Success(parsed)
+                    }
+                    is FetchResult.PermissionDenied -> {
+                        return@withContext lastFailure ?: fallback
+                    }
+                    is FetchResult.Failure -> {
+                        return@withContext lastFailure ?: fallback
+                    }
                 }
             } catch (e: IOException) {
                 FetchResult.Failure(e.message ?: "Network error")
@@ -366,9 +375,63 @@ class FirebaseRtdbClient(
             }
         }
 
+    private fun parseUpdateConfigObject(obj: JSONObject, sourcePath: String): AppUpdateConfig {
+        val versionCode = obj.optInt("versionCode", obj.optInt("buildNumber", 0))
+        val versionName = obj.optString(
+            "versionName",
+            obj.optString("latestVersion", obj.optString("version", ""))
+        ).trim().removePrefix("v").removePrefix("V")
+            .ifBlank { if (versionCode > 0) versionCode.toString() else "1.0" }
+        val updateUrl = obj.optString("updateUrl", obj.optString("downloadUrl", DEFAULT_UPDATE_APK_URL))
+            .trim()
+            .ifBlank { DEFAULT_UPDATE_APK_URL }
+        val releaseNotes = obj.optString("releaseNotes", obj.optString("message", DEFAULT_UPDATE_RELEASE_NOTES))
+            .trim()
+            .ifBlank { DEFAULT_UPDATE_RELEASE_NOTES }
+        val forceUpdate = obj.optBoolean("forceUpdate", false)
+        val updatedAt = obj.optLong("updatedAt", 0L)
+        return AppUpdateConfig(
+            versionCode = versionCode,
+            versionName = versionName,
+            updateUrl = updateUrl,
+            releaseNotes = releaseNotes,
+            forceUpdate = forceUpdate,
+            updatedAt = updatedAt,
+            sourcePath = sourcePath
+        )
+    }
+
+    private fun parseFallbackUpdateConfig(raw: String): AppUpdateConfig {
+        if (raw.startsWith("{")) {
+            return parseUpdateConfigObject(JSONObject(raw), UPDATE_CONFIG_FALLBACK_RTDB_PATH)
+        }
+        val unquoted = raw.removeSurrounding("\"").trim()
+        val numericCode = unquoted.toIntOrNull()
+        return if (numericCode != null) {
+            AppUpdateConfig(
+                versionCode = numericCode,
+                versionName = unquoted,
+                updateUrl = DEFAULT_UPDATE_APK_URL,
+                releaseNotes = DEFAULT_UPDATE_RELEASE_NOTES,
+                forceUpdate = false,
+                sourcePath = UPDATE_CONFIG_FALLBACK_RTDB_PATH
+            )
+        } else {
+            val cleanVersion = unquoted.removePrefix("v").removePrefix("V").ifBlank { "1.0" }
+            AppUpdateConfig(
+                versionCode = 0,
+                versionName = cleanVersion,
+                updateUrl = DEFAULT_UPDATE_APK_URL,
+                releaseNotes = DEFAULT_UPDATE_RELEASE_NOTES,
+                forceUpdate = false,
+                sourcePath = UPDATE_CONFIG_FALLBACK_RTDB_PATH
+            )
+        }
+    }
+
     suspend fun putLatestUpdateConfig(config: AppUpdateConfig): FetchResult<Unit> =
         putJson(
-            "app_config/latest_update",
+            UPDATE_CONFIG_RTDB_PATH,
             JSONObject().apply {
                 put("versionCode", config.versionCode)
                 put("versionName", config.versionName)
@@ -523,6 +586,30 @@ class FirebaseRtdbClient(
                 FetchResult.Failure(e.message ?: "Delete error")
             }
         }
+
+    private fun getRawText(path: String): FetchResult<String?> {
+        val request = Request.Builder()
+            .url(endpoint(path))
+            .get()
+            .build()
+
+        return client.newCall(request).execute().use { response ->
+            when {
+                response.code == 401 || response.code == 403 ->
+                    FetchResult.PermissionDenied(response.code)
+                !response.isSuccessful ->
+                    FetchResult.Failure("HTTP ${response.code}")
+                else -> {
+                    val body = response.body?.string()?.trim().orEmpty()
+                    if (body.isEmpty() || body == "null") {
+                        FetchResult.Success(null)
+                    } else {
+                        FetchResult.Success(body)
+                    }
+                }
+            }
+        }
+    }
 
     private fun getJson(path: String): FetchResult<JSONObject?> {
         val request = Request.Builder()

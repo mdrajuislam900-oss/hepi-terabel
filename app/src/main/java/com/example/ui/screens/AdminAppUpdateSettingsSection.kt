@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.model.AppUpdateConfig
 import com.example.data.model.DEFAULT_UPDATE_APK_URL
+import com.example.data.model.isUpdateAvailable
 import com.example.ui.theme.BrandBlack
 import com.example.ui.theme.BrandMuted
 import com.example.ui.theme.BrandYellow
@@ -101,8 +102,15 @@ fun AdminAppUpdateSettingsContent(
         }
     }
 
-    val parsedCode = versionCodeInput.trim().toIntOrNull()
-    val triggersPopup = parsedCode != null && parsedCode > BuildConfig.VERSION_CODE
+    val parsedCode = versionCodeInput.trim().toIntOrNull() ?: 0
+    val triggersPopup = isUpdateAvailable(
+        installedVersionCode = BuildConfig.VERSION_CODE,
+        installedVersionName = BuildConfig.VERSION_NAME,
+        remote = AppUpdateConfig(
+            versionCode = parsedCode,
+            versionName = versionNameInput.trim()
+        )
+    )
 
     Column(
         modifier = modifier
@@ -139,7 +147,7 @@ fun AdminAppUpdateSettingsContent(
                         color = BrandYellow
                     )
                     Text(
-                        text = "Firebase RTDB · /app_config/latest_update",
+                        text = "RTDB · /app_config/latest_update (fallback: /appConfig/latestVersion)",
                         style = MaterialTheme.typography.labelSmall,
                         color = SurfaceCard.copy(alpha = 0.72f)
                     )

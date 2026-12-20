@@ -8,6 +8,12 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+// --- Release Version Constants ---
+// Bump these values before pushing to `main` so GitHub Actions builds and publishes
+// `hepi-terabel-latest.apk` to the `latest` GitHub Release.
+val appVersionCode = 1
+val appVersionName = "1.0"
+
 android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
@@ -16,8 +22,8 @@ android {
     applicationId = "com.aistudio.hepiterabel.qrxvkt"
     minSdk = 26
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = appVersionCode
+    versionName = appVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

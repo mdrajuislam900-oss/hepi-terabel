@@ -1,12 +1,16 @@
 package com.example.ui.components
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,13 +36,40 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.example.BuildConfig
+import com.example.R
 import com.example.data.model.AppUpdateConfig
+import com.example.data.model.DEFAULT_UPDATE_APK_URL
+import com.example.data.model.DEFAULT_UPDATE_RELEASE_NOTES
 import com.example.ui.theme.UpdateDialogBlack
 import com.example.ui.theme.UpdateDialogYellow
+
+fun openUpdateApkUrl(
+    context: Context,
+    rawUrl: String,
+    onOpenUrlError: (String) -> Unit
+) {
+    val targetUrl = rawUrl.trim().ifBlank { DEFAULT_UPDATE_APK_URL }
+    if (targetUrl.startsWith("http://", ignoreCase = true) ||
+        targetUrl.startsWith("https://", ignoreCase = true)
+    ) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }.onFailure {
+            onOpenUrlError("Could not open browser for update download.")
+        }
+    } else {
+        onOpenUrlError("Invalid update download link configured.")
+    }
+}
 
 @Composable
 fun InAppUpdateDialog(
@@ -47,6 +78,8 @@ fun InAppUpdateDialog(
     onOpenUrlError: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val notes = config.releaseNotes.ifBlank { DEFAULT_UPDATE_RELEASE_NOTES }
+    val hasBengaliInNotes = notes.any { it in '\u0980'..'\u09FF' }
 
     AlertDialog(
         onDismissRequest = {
@@ -73,25 +106,37 @@ fun InAppUpdateDialog(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.SystemUpdate,
-                    contentDescription = "App update available",
+                    contentDescription = "Update your app",
                     tint = UpdateDialogYellow,
                     modifier = Modifier.size(30.dp)
                 )
             }
         },
         title = {
-            Text(
-                text = "New Update Available! (v${config.versionName})",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.ExtraBold,
-                color = UpdateDialogBlack
-            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.update_dialog_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = UpdateDialogBlack
+                )
+                Text(
+                    text = stringResource(R.string.update_dialog_subtitle_bn),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = UpdateDialogBlack.copy(alpha = 0.82f)
+                )
+            }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = UpdateDialogBlack.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, UpdateDialogBlack.copy(alpha = 0.14f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -99,10 +144,18 @@ fun InAppUpdateDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = config.releaseNotes.ifBlank { "New features and bug fixes" },
+                            text = notes,
                             style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
                             color = UpdateDialogBlack
                         )
+                        if (!hasBengaliInNotes) {
+                            Text(
+                                text = stringResource(R.string.update_dialog_helper_bn),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = UpdateDialogBlack.copy(alpha = 0.8f)
+                            )
+                        }
                     }
                 }
 
@@ -112,21 +165,25 @@ fun InAppUpdateDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Installed: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) → v${config.versionName}",
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = UpdateDialogBlack.copy(alpha = 0.78f)
+                        fontWeight = FontWeight.Bold,
+                        color = UpdateDialogBlack.copy(alpha = 0.85f)
                     )
                     Surface(
                         shape = RoundedCornerShape(50),
                         color = UpdateDialogBlack
                     ) {
                         Text(
-                            text = if (config.forceUpdate) "REQUIRED" else "v${config.versionName}",
+                            text = if (config.forceUpdate) {
+                                stringResource(R.string.update_required_badge)
+                            } else {
+                                "v${config.versionName}"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.ExtraBold,
                             color = UpdateDialogYellow,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                         )
                     }
                 }
@@ -135,27 +192,14 @@ fun InAppUpdateDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val trimmedUrl = config.updateUrl.trim()
-                    if (trimmedUrl.startsWith("http://", ignoreCase = true) ||
-                        trimmedUrl.startsWith("https://", ignoreCase = true)
-                    ) {
-                        runCatching {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmedUrl)).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            context.startActivity(intent)
-                        }.onFailure {
-                            onOpenUrlError("Could not open browser for update download.")
-                        }
-                    } else {
-                        onOpenUrlError("Invalid update download link configured.")
-                    }
+                    openUpdateApkUrl(context, config.updateUrl, onOpenUrlError)
                 },
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = UpdateDialogBlack,
                     contentColor = UpdateDialogYellow
                 ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                 modifier = Modifier
                     .height(48.dp)
                     .testTag("update_dialog_update_now_button")
@@ -167,9 +211,11 @@ fun InAppUpdateDialog(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Update Now",
+                    text = stringResource(R.string.update_dialog_btn_now),
                     style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.ExtraBold
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         },
@@ -178,16 +224,18 @@ fun InAppUpdateDialog(
                 OutlinedButton(
                     onClick = onLater,
                     shape = RoundedCornerShape(14.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.5.dp, UpdateDialogBlack),
+                    border = BorderStroke(1.5.dp, UpdateDialogBlack),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                     modifier = Modifier
                         .height(48.dp)
                         .testTag("update_dialog_later_button")
                 ) {
                     Text(
-                        text = "Later",
+                        text = stringResource(R.string.update_dialog_btn_later),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
-                        color = UpdateDialogBlack
+                        color = UpdateDialogBlack,
+                        maxLines = 1
                     )
                 }
             }
@@ -195,4 +243,89 @@ fun InAppUpdateDialog(
             null
         }
     )
+}
+
+/**
+ * Slim persistent reminder banner shown when an optional update dialog was dismissed with "Later".
+ */
+@Composable
+fun InAppUpdateBanner(
+    config: AppUpdateConfig,
+    onReopenDialog: () -> Unit,
+    onOpenUrlError: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+
+    Surface(
+        color = UpdateDialogBlack,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.5.dp, UpdateDialogYellow),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onReopenDialog)
+            .testTag("in_app_update_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(UpdateDialogYellow),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = "Update available",
+                    tint = UpdateDialogBlack,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.update_banner_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = UpdateDialogYellow,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "v${BuildConfig.VERSION_NAME} → v${config.versionName}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = UpdateDialogYellow.copy(alpha = 0.8f)
+                )
+            }
+            Button(
+                onClick = { openUpdateApkUrl(context, config.updateUrl, onOpenUrlError) },
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = UpdateDialogYellow,
+                    contentColor = UpdateDialogBlack
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("update_banner_update_now_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.update_banner_action),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
+                )
+            }
+        }
+    }
 }

@@ -32,4 +32,12 @@
     <string name="captain_waiting_title">Scanning for ride requests…</string>
     <string name="captain_waiting_desc">Stay online to catch the next ride nearby. Rider bookings appear here live.</string>
     <string name="local_storage_note">Live sync connected to Firebase Realtime Database (with local offline cache).</string>
+    <string name="update_dialog_title">Update your app</string>
+    <string name="update_dialog_subtitle_bn">অ্যাপ আপডেট করুন</string>
+    <string name="update_dialog_helper_bn">নতুন ভার্সন পাওয়া গেছে! ভালো অভিজ্ঞতার জন্য এখনই আপডেট করুন।</string>
+    <string name="update_dialog_btn_now">Update Now · আপডেট করুন</string>
+    <string name="update_dialog_btn_later">Later · পরে</string>
+    <string name="update_banner_title">Update your app · অ্যাপ আপডেট করুন</string>
+    <string name="update_banner_action">Update Now</string>
+    <string name="update_required_badge">REQUIRED · জরুরি</string>
 </resources>

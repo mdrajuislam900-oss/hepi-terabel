@@ -18,8 +18,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -88,6 +90,8 @@ import com.example.ui.theme.BrandYellow
 import com.example.ui.theme.HepiTerabelTheme
 import com.example.data.local.RideEntity
 import com.example.data.model.RideStatus
+import com.example.data.model.isUpdateAvailable
+import com.example.ui.components.InAppUpdateBanner
 import com.example.ui.components.InAppUpdateDialog
 import com.example.ui.components.RideQuickChatSheet
 import com.example.ui.theme.SurfaceCard
@@ -264,8 +268,13 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
     }
 
     val activeUpdate = latestUpdateConfig
-    if (activeUpdate != null &&
-        activeUpdate.versionCode > BuildConfig.VERSION_CODE &&
+    val isNewVersionAvailable = activeUpdate != null && isUpdateAvailable(
+        installedVersionCode = BuildConfig.VERSION_CODE,
+        installedVersionName = BuildConfig.VERSION_NAME,
+        remote = activeUpdate
+    )
+    if (isNewVersionAvailable &&
+        activeUpdate != null &&
         (activeUpdate.forceUpdate || !isUpdateDialogDismissed)
     ) {
         InAppUpdateDialog(
@@ -576,16 +585,32 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
             }
         }
     ) { innerPadding ->
-        AnimatedContent(
-            targetState = Pair(uiState.currentTab, currentUser.userRole()),
-            transitionSpec = {
-                fadeIn(tween(200)) togetherWith fadeOut(tween(150))
-            },
-            label = "main_tab_content",
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-        ) { (tab, role) ->
+        ) {
+            if (isNewVersionAvailable &&
+                activeUpdate != null &&
+                !activeUpdate.forceUpdate &&
+                isUpdateDialogDismissed
+            ) {
+                InAppUpdateBanner(
+                    config = activeUpdate,
+                    onReopenDialog = viewModel::reopenUpdateDialog,
+                    onOpenUrlError = viewModel::notifyMessage
+                )
+            }
+            AnimatedContent(
+                targetState = Pair(uiState.currentTab, currentUser.userRole()),
+                transitionSpec = {
+                    fadeIn(tween(200)) togetherWith fadeOut(tween(150))
+                },
+                label = "main_tab_content",
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) { (tab, role) ->
             when (tab) {
                 MainTab.HOME -> {
                     if (role == UserRole.RIDER) {
@@ -707,6 +732,7 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                     )
                 }
             }
+        }
         }
     }
 
