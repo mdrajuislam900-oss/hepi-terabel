@@ -28,19 +28,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AddAPhoto
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Payments
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -74,7 +69,6 @@ import com.example.data.model.RideStatus
 import com.example.data.model.UserRole
 import com.example.data.model.VehicleType
 import com.example.data.remote.CloudSyncState
-import com.example.data.remote.CloudSyncStatus
 import com.example.ui.components.MonoBadge
 import com.example.ui.components.icon
 import com.example.ui.theme.BrandBlack
@@ -85,7 +79,6 @@ import com.example.ui.theme.OutlineLight
 import com.example.ui.theme.StatusGreen
 import com.example.ui.theme.StatusGreenSoft
 import com.example.ui.theme.StatusRed
-import com.example.ui.theme.StatusRedSoft
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfacePage
 import com.example.ui.theme.SurfaceVariantLight
@@ -427,57 +420,6 @@ fun ProfileScreen(
                                 }
                             }
                         }
-                    }
-                }
-            }
-
-            // Live Firebase Realtime Database Sync Card
-            val (syncBg, syncFg, syncIcon) = when (cloudSyncState.status) {
-                CloudSyncStatus.CONNECTED -> Triple(StatusGreenSoft, StatusGreen, Icons.Rounded.CloudDone)
-                CloudSyncStatus.PERMISSION_DENIED -> Triple(StatusRedSoft, StatusRed, Icons.Rounded.CloudOff)
-                CloudSyncStatus.OFFLINE -> Triple(SurfaceVariantLight, BrandMuted, Icons.Rounded.CloudOff)
-                CloudSyncStatus.CONNECTING -> Triple(BrandYellowSoft, BrandBlack, Icons.Rounded.CloudSync)
-            }
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = syncBg
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = syncIcon,
-                        contentDescription = cloudSyncState.status.label,
-                        tint = syncFg,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = cloudSyncState.status.label,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = syncFg
-                        )
-                        Text(
-                            text = cloudSyncState.errorDetail
-                                ?: "hepi-terabel-default-rtdb.asia-southeast1.firebasedatabase.app",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = BrandBlack.copy(alpha = 0.72f),
-                            maxLines = 2
-                        )
-                    }
-                    IconButton(
-                        onClick = onSyncNow,
-                        modifier = Modifier.testTag("profile_sync_now_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Sync with Firebase now",
-                            tint = syncFg
-                        )
                     }
                 }
             }
