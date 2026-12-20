@@ -181,6 +181,7 @@ fun AdminDashboardScreen(
     distributorApplicationsState: DistributorApplicationsState = DistributorApplicationsState.Loading,
     updatingApplicationIds: Set<String> = emptySet(),
     onUpdateApplicationStatus: (String, String) -> Unit = { _, _ -> },
+    onVerifyAndActivateApplication: (String, String, String, (String?) -> Unit) -> Unit = { _, _, _, _ -> },
     onRetryApplications: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -277,6 +278,7 @@ fun AdminDashboardScreen(
             state = distributorApplicationsState,
             updatingApplicationIds = updatingApplicationIds,
             onUpdateStatus = onUpdateApplicationStatus,
+            onVerifyAndActivate = onVerifyAndActivateApplication,
             onRetry = onRetryApplications,
             onBack = { onSelectAdminTab(AdminTab.OVERVIEW) },
             modifier = modifier

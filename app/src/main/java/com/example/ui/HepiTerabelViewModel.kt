@@ -900,6 +900,44 @@ class HepiTerabelViewModel(
         }
     }
 
+    fun verifyAndActivateDistributorApplication(
+        applicationId: String,
+        distributorId: String,
+        distributorPassword: String,
+        onError: (String?) -> Unit
+    ) {
+        val cleanDistId = distributorId.trim()
+        val cleanPassword = distributorPassword.trim()
+        if (cleanDistId.isBlank()) {
+            onError("Enter Distributor ID (e.g., HT-D1024)")
+            return
+        }
+        if (cleanPassword.isBlank()) {
+            onError("Enter a Password for the distributor")
+            return
+        }
+        if (_updatingApplicationIds.value.contains(applicationId)) return
+        _updatingApplicationIds.value = _updatingApplicationIds.value + applicationId
+        viewModelScope.launch {
+            val result = distributorApplicationsRepo.verifyAndActivateAccount(
+                applicationId = applicationId,
+                distributorId = cleanDistId,
+                distributorPassword = cleanPassword
+            )
+            _updatingApplicationIds.value = _updatingApplicationIds.value - applicationId
+            result
+                .onSuccess {
+                    onError(null)
+                    emitMessage("Account verified & activated ($cleanDistId)")
+                }
+                .onFailure { err ->
+                    val message = err.localizedMessage ?: "Failed to verify & activate account"
+                    onError(message)
+                    emitMessage(message)
+                }
+        }
+    }
+
     override fun onCleared() {
         stopObservingDistributorApplications()
         super.onCleared()

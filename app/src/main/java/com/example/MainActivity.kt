@@ -499,6 +499,7 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                     distributorApplicationsState = distributorApplicationsState,
                     updatingApplicationIds = updatingApplicationIds,
                     onUpdateApplicationStatus = viewModel::updateDistributorApplicationStatus,
+                    onVerifyAndActivateApplication = viewModel::verifyAndActivateDistributorApplication,
                     onRetryApplications = { viewModel.startObservingDistributorApplications(forceRestart = true) }
                 )
             }

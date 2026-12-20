@@ -33,10 +33,15 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,6 +50,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,6 +68,8 @@ import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -94,6 +103,12 @@ fun AdminDistributorApplicationsContent(
     state: DistributorApplicationsState,
     updatingApplicationIds: Set<String>,
     onUpdateStatus: (applicationId: String, newStatus: String) -> Unit,
+    onVerifyAndActivate: (
+        applicationId: String,
+        distributorId: String,
+        distributorPassword: String,
+        onError: (String?) -> Unit
+    ) -> Unit = { _, _, _, _ -> },
     onRetry: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -345,6 +360,9 @@ fun AdminDistributorApplicationsContent(
                                 isUpdating = updatingApplicationIds.contains(app.id),
                                 onUpdateStatus = { newStatus ->
                                     onUpdateStatus(app.id, newStatus)
+                                },
+                                onVerifyAndActivate = { distId, password, onError ->
+                                    onVerifyAndActivate(app.id, distId, password, onError)
                                 }
                             )
                         }
@@ -359,7 +377,12 @@ fun AdminDistributorApplicationsContent(
 private fun DistributorApplicationCard(
     application: DistributorApplication,
     isUpdating: Boolean,
-    onUpdateStatus: (String) -> Unit
+    onUpdateStatus: (String) -> Unit,
+    onVerifyAndActivate: (
+        distributorId: String,
+        distributorPassword: String,
+        onError: (String?) -> Unit
+    ) -> Unit
 ) {
     val context = LocalContext.current
     val (statusBg, statusFg) = when (application.status) {
@@ -653,6 +676,216 @@ private fun DistributorApplicationCard(
                                     Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // Verify & Issue Login Credentials Section (when kycStatus === "Submitted")
+            if (application.kycStatus.equals(DistributorApplication.KYC_SUBMITTED, ignoreCase = true)) {
+                var issuedDistId by remember(application.id) { mutableStateOf(application.distributorId) }
+                var issuedPassword by remember(application.id) { mutableStateOf(application.distributorPassword) }
+                var passwordVisible by remember(application.id) { mutableStateOf(false) }
+                var credentialsError by remember(application.id) { mutableStateOf<String?>(null) }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = StatusGreenSoft.copy(alpha = 0.65f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.5.dp, StatusGreen, RoundedCornerShape(14.dp))
+                        .testTag("dist_app_verify_section_${application.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VerifiedUser,
+                                contentDescription = "Verify & Issue Login Credentials",
+                                tint = StatusGreen,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Verify & Issue Login Credentials",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = BrandBlack
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = issuedDistId,
+                            onValueChange = {
+                                issuedDistId = it
+                                credentialsError = null
+                            },
+                            label = { Text("Distributor ID") },
+                            placeholder = { Text("e.g., HT-D1024") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Key,
+                                    contentDescription = "Distributor ID",
+                                    tint = BrandBlack
+                                )
+                            },
+                            singleLine = true,
+                            enabled = !isUpdating,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = StatusGreen,
+                                unfocusedBorderColor = OutlineLight,
+                                focusedContainerColor = SurfaceCard,
+                                unfocusedContainerColor = SurfaceCard
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("dist_app_id_input_${application.id}")
+                        )
+
+                        OutlinedTextField(
+                            value = issuedPassword,
+                            onValueChange = {
+                                issuedPassword = it
+                                credentialsError = null
+                            },
+                            label = { Text("Password") },
+                            placeholder = { Text("Enter login password") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = "Password",
+                                    tint = BrandBlack
+                                )
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                    Icon(
+                                        imageVector = if (passwordVisible) {
+                                            Icons.Rounded.VisibilityOff
+                                        } else {
+                                            Icons.Rounded.Visibility
+                                        },
+                                        contentDescription = if (passwordVisible) "Hide Password" else "Show Password"
+                                    )
+                                }
+                            },
+                            visualTransformation = if (passwordVisible) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            singleLine = true,
+                            enabled = !isUpdating,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = StatusGreen,
+                                unfocusedBorderColor = OutlineLight,
+                                focusedContainerColor = SurfaceCard,
+                                unfocusedContainerColor = SurfaceCard
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("dist_app_pwd_input_${application.id}")
+                        )
+
+                        credentialsError?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = StatusRed
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                val cleanId = issuedDistId.trim()
+                                val cleanPwd = issuedPassword.trim()
+                                when {
+                                    cleanId.isBlank() -> credentialsError = "Please enter Distributor ID (e.g., HT-D1024)."
+                                    cleanPwd.isBlank() -> credentialsError = "Please enter a Password."
+                                    else -> {
+                                        credentialsError = null
+                                        onVerifyAndActivate(cleanId, cleanPwd) { err ->
+                                            credentialsError = err
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = !isUpdating,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = StatusGreen,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("dist_app_verify_activate_${application.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Verify & Activate Account",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                }
+            } else if (application.kycStatus.equals(DistributorApplication.KYC_VERIFIED, ignoreCase = true) &&
+                application.distributorId.isNotBlank()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = StatusGreenSoft,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, StatusGreen.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                        .testTag("dist_app_verified_badge_${application.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VerifiedUser,
+                                contentDescription = "KYC Verified",
+                                tint = StatusGreen,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "KYC Verified · Credentials Issued",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = StatusGreen
+                            )
+                        }
+                        Text(
+                            text = "Distributor ID: ${application.distributorId}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = BrandBlack
+                        )
+                        if (application.distributorPassword.isNotBlank()) {
+                            Text(
+                                text = "Password: ${application.distributorPassword}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = BrandBlack
+                            )
                         }
                     }
                 }

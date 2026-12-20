@@ -43,6 +43,9 @@ data class DistributorApplication(
     val cityArea: String = "",
     val experience: String = "",
     val status: String = STATUS_PENDING,
+    val kycStatus: String = "",
+    val distributorId: String = "",
+    val distributorPassword: String = "",
     val documents: DistributorApplicationDocuments = DistributorApplicationDocuments(),
     val createdAtMillis: Long = 0L
 ) {
@@ -50,6 +53,8 @@ data class DistributorApplication(
         const val STATUS_PENDING = "Pending"
         const val STATUS_APPROVED = "Approved"
         const val STATUS_REJECTED = "Rejected"
+        const val KYC_SUBMITTED = "Submitted"
+        const val KYC_VERIFIED = "Verified"
 
         fun normalizeStatus(raw: String?): String {
             return when (raw?.trim()?.lowercase(Locale.US)) {
@@ -149,6 +154,9 @@ class DistributorApplicationsRepository(
                         "experienceBusiness"
                     )
                     val rawStatus = readFirstNonBlank(data, "status")
+                    val kycStatus = readFirstNonBlank(data, "kycStatus", "kyc_status")
+                    val distributorId = readFirstNonBlank(data, "distributorId", "distributor_id")
+                    val distributorPassword = readFirstNonBlank(data, "distributorPassword", "distributor_password")
                     val docsMap = (data["documents"] as? Map<*, *>)
                         ?: (data["kycDocuments"] as? Map<*, *>)
                     val documents = DistributorApplicationDocuments(
@@ -169,6 +177,9 @@ class DistributorApplicationsRepository(
                         cityArea = combinedLocation,
                         experience = experience,
                         status = DistributorApplication.normalizeStatus(rawStatus),
+                        kycStatus = kycStatus,
+                        distributorId = distributorId,
+                        distributorPassword = distributorPassword,
                         documents = documents,
                         createdAtMillis = createdAtMs
                     )
@@ -229,6 +240,72 @@ class DistributorApplicationsRepository(
                 Exception(
                     e.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: "Could not update status in Firestore.",
+                    e
+                )
+            )
+        }
+    }
+
+    suspend fun verifyAndActivateAccount(
+        applicationId: String,
+        distributorId: String,
+        distributorPassword: String
+    ): Result<Unit> {
+        val cleanId = applicationId.trim()
+        val cleanDistId = distributorId.trim()
+        val cleanPassword = distributorPassword.trim()
+        if (cleanId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Invalid application ID."))
+        }
+        if (cleanDistId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please enter a Distributor ID."))
+        }
+        if (cleanPassword.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please enter a Password."))
+        }
+        return try {
+            val db = firestoreInstance()
+            suspendCancellableCoroutine<Unit> { cont ->
+                db.collection(COLLECTION_NAME)
+                    .document(cleanId)
+                    .update(
+                        mapOf(
+                            "kycStatus" to DistributorApplication.KYC_VERIFIED,
+                            "distributorId" to cleanDistId,
+                            "distributorPassword" to cleanPassword,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    .addOnSuccessListener {
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                    .addOnFailureListener { error ->
+                        if (cont.isActive) cont.resumeWithException(error)
+                    }
+                    .addOnCanceledListener {
+                        if (cont.isActive) cont.cancel()
+                    }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseFirestoreException) {
+            Log.e(TAG, "Failed verifying & activating $cleanId", e)
+            val message = when (e.code) {
+                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                    "Firestore write denied. Check security rules for 'distributor_applications'."
+                FirebaseFirestoreException.Code.NOT_FOUND ->
+                    "Application document was not found."
+                else -> e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Could not activate account in Firestore."
+            }
+            Result.failure(Exception(message, e))
+        } catch (e: Exception) {
+            Log.e(TAG, "Unexpected error verifying & activating $cleanId", e)
+            Result.failure(
+                Exception(
+                    e.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Could not activate account in Firestore.",
                     e
                 )
             )
