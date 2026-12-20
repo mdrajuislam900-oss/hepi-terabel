@@ -361,4 +361,17 @@ interface HepiTerabelDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertDistributorWithdrawal(withdrawal: DistributorWithdrawalEntity)
+
+    // Reports / Help Support Tickets (/reports/{reportId})
+    @Query("SELECT * FROM reports ORDER BY createdAt DESC")
+    fun observeAllReports(): Flow<List<ReportEntity>>
+
+    @Query("SELECT * FROM reports ORDER BY createdAt DESC")
+    suspend fun getAllReportsList(): List<ReportEntity>
+
+    @Query("SELECT * FROM reports WHERE id = :id LIMIT 1")
+    suspend fun getReportById(id: String): ReportEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertReport(report: ReportEntity)
 }

@@ -9,6 +9,7 @@ import com.example.data.local.DistributorWithdrawalEntity
 import com.example.data.local.FareRateEntity
 import com.example.data.local.HepiTerabelDao
 import com.example.data.local.PlatformSettingsEntity
+import com.example.data.local.ReportEntity
 import com.example.data.local.RideEntity
 import com.example.data.local.UserEntity
 import com.example.data.local.WithdrawalEntity
@@ -64,6 +65,7 @@ interface RideRepository {
     val allDistributors: Flow<List<DistributorEntity>>
     val allDistributorEarnings: Flow<List<DistributorEarningEntity>>
     val allDistributorWithdrawals: Flow<List<DistributorWithdrawalEntity>>
+    val allReports: Flow<List<ReportEntity>>
     val fareRates: Flow<Map<VehicleType, FareRate>>
     val commissionPercent: Flow<Double>
     val platformSettings: Flow<PlatformSettingsEntity?>
@@ -177,6 +179,20 @@ interface RideRepository {
         documentIdNumber: String,
         loginPin: String
     ): UserEntity
+
+    // Reports / Help Support Tickets
+    suspend fun submitReport(
+        reporterRole: String,
+        reporterId: String,
+        reporterName: String,
+        reporterPhone: String,
+        targetRole: String,
+        distributorId: String,
+        subject: String,
+        message: String
+    ): ReportEntity
+    suspend fun markReportResolved(reportId: String, resolutionNote: String)
+    suspend fun forwardReportToAdmin(reportId: String, distributorId: String)
 }
 
 class LocalRoomRideRepository(
@@ -201,6 +217,7 @@ class LocalRoomRideRepository(
     override val allDistributors: Flow<List<DistributorEntity>> = dao.observeAllDistributors()
     override val allDistributorEarnings: Flow<List<DistributorEarningEntity>> = dao.observeAllDistributorEarnings()
     override val allDistributorWithdrawals: Flow<List<DistributorWithdrawalEntity>> = dao.observeAllDistributorWithdrawals()
+    override val allReports: Flow<List<ReportEntity>> = dao.observeAllReports()
     private val deletedDistributorIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     override val platformSettings: Flow<PlatformSettingsEntity?> =
@@ -513,6 +530,22 @@ class LocalRoomRideRepository(
                     }
                 }
 
+                // Reconcile Reports / Help (/reports/{reportId})
+                val localReports = dao.getAllReportsList().associateBy { it.id }
+                val remoteReportMap = remote.reports.associateBy { it.id }
+                remote.reports.forEach { r ->
+                    val l = localReports[r.id]
+                    if (l == null || r.updatedAt >= l.updatedAt) {
+                        dao.upsertReport(r)
+                    }
+                }
+                localReports.values.forEach { l ->
+                    val r = remoteReportMap[l.id]
+                    if (r == null || l.updatedAt > r.updatedAt) {
+                        rtdbClient.putReport(l)
+                    }
+                }
+
                 // Force Offline if active captain is blocked or unverified remotely
                 val activePhone = getActiveSessionPhone()
                 if (activePhone != null) {
@@ -822,6 +855,8 @@ class LocalRoomRideRepository(
     }
 
     override suspend fun clearSessionOnLogout(phone: String?) {
+        // Immediately wipe ALL persisted session keys synchronously first
+        prefs.edit().clear().commit()
         if (!phone.isNullOrBlank()) {
             val existing = dao.getUser(phone)
             if (existing?.userRole() == UserRole.CAPTAIN && existing.isOnline) {
@@ -832,8 +867,7 @@ class LocalRoomRideRepository(
                 }
             }
         }
-        setCaptainOnline(false)
-        saveActiveSessionPhone(null)
+        setCaptainOnline(false, requesterPhone = phone)
     }
 
     override suspend fun saveCaptainKyc(kyc: CaptainKycEntity) {
@@ -1407,7 +1441,7 @@ class LocalRoomRideRepository(
             } else {
                 putString(KEY_ACTIVE_DISTRIBUTOR_ID, distributorId)
             }
-        }.apply()
+        }.commit()
     }
 
     override suspend fun createDistributor(
@@ -1644,6 +1678,71 @@ class LocalRoomRideRepository(
             rtdbClient.putCaptainProfile(user, kyc.kycStatus)
         }
         return user
+    }
+
+    override suspend fun submitReport(
+        reporterRole: String,
+        reporterId: String,
+        reporterName: String,
+        reporterPhone: String,
+        targetRole: String,
+        distributorId: String,
+        subject: String,
+        message: String
+    ): ReportEntity {
+        val now = System.currentTimeMillis()
+        val report = ReportEntity(
+            id = "RPT-${UUID.randomUUID().toString().take(6).uppercase()}",
+            reporterRole = reporterRole,
+            reporterId = reporterId,
+            reporterName = reporterName.trim(),
+            reporterPhone = reporterPhone.trim(),
+            targetRole = targetRole,
+            distributorId = distributorId.trim(),
+            subject = subject.trim(),
+            message = message.trim(),
+            status = ReportEntity.STATUS_OPEN,
+            assignedTo = targetRole,
+            resolutionNote = "",
+            forwardedByDistributorId = "",
+            createdAt = now,
+            updatedAt = now
+        )
+        dao.upsertReport(report)
+        syncScope.launch {
+            handleWriteResult(rtdbClient.putReport(report))
+        }
+        return report
+    }
+
+    override suspend fun markReportResolved(reportId: String, resolutionNote: String) {
+        val existing = dao.getReportById(reportId) ?: return
+        val now = System.currentTimeMillis()
+        val updated = existing.copy(
+            status = ReportEntity.STATUS_RESOLVED,
+            resolutionNote = resolutionNote.trim().ifBlank { existing.resolutionNote },
+            updatedAt = now
+        )
+        dao.upsertReport(updated)
+        syncScope.launch {
+            handleWriteResult(rtdbClient.putReport(updated))
+        }
+    }
+
+    override suspend fun forwardReportToAdmin(reportId: String, distributorId: String) {
+        val existing = dao.getReportById(reportId) ?: return
+        val now = System.currentTimeMillis()
+        val updated = existing.copy(
+            targetRole = ReportEntity.ROLE_ADMIN,
+            assignedTo = ReportEntity.ROLE_ADMIN,
+            status = ReportEntity.STATUS_FORWARDED,
+            forwardedByDistributorId = distributorId.ifBlank { existing.distributorId },
+            updatedAt = now
+        )
+        dao.upsertReport(updated)
+        syncScope.launch {
+            handleWriteResult(rtdbClient.putReport(updated))
+        }
     }
 
     companion object {

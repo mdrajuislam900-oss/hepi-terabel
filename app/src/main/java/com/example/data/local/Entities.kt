@@ -254,3 +254,39 @@ data class DistributorWithdrawalEntity(
         const val STATUS_REJECTED = "Rejected"
     }
 }
+
+@Entity(tableName = "reports")
+data class ReportEntity(
+    @PrimaryKey val id: String,
+    val reporterRole: String, // "Rider" | "Captain"
+    val reporterId: String,
+    val reporterName: String,
+    val reporterPhone: String,
+    val targetRole: String, // "Distributor" | "Admin"
+    val distributorId: String = "",
+    val subject: String,
+    val message: String,
+    val status: String = STATUS_OPEN, // "Open" | "Forwarded" | "Resolved"
+    val assignedTo: String = ROLE_DISTRIBUTOR, // "Distributor" | "Admin"
+    val resolutionNote: String = "",
+    val forwardedByDistributorId: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    val isResolved: Boolean
+        get() = status.equals(STATUS_RESOLVED, ignoreCase = true)
+
+    val isForwarded: Boolean
+        get() = status.equals(STATUS_FORWARDED, ignoreCase = true)
+
+    companion object {
+        const val ROLE_RIDER = "Rider"
+        const val ROLE_CAPTAIN = "Captain"
+        const val ROLE_DISTRIBUTOR = "Distributor"
+        const val ROLE_ADMIN = "Admin"
+
+        const val STATUS_OPEN = "Open"
+        const val STATUS_FORWARDED = "Forwarded"
+        const val STATUS_RESOLVED = "Resolved"
+    }
+}

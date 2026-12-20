@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SportsMotorsports
 import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
@@ -80,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.local.CaptainKycEntity
 import com.example.data.local.DistributorEntity
 import com.example.data.local.DistributorWithdrawalEntity
+import com.example.data.local.ReportEntity
 import com.example.data.local.RideEntity
 import com.example.data.local.UserEntity
 import com.example.data.local.WithdrawalEntity
@@ -133,6 +135,7 @@ fun AdminDashboardScreen(
     allWithdrawals: List<WithdrawalEntity>,
     allDistributors: List<DistributorEntity>,
     allDistributorWithdrawals: List<DistributorWithdrawalEntity>,
+    adminReports: List<ReportEntity>,
     allRides: List<RideEntity>,
     rideSearchQuery: String,
     rideFilter: AdminRideFilter,
@@ -149,6 +152,7 @@ fun AdminDashboardScreen(
     onDeleteDistributor: (DistributorEntity) -> Unit,
     onMarkDistributorWithdrawalPaid: (DistributorWithdrawalEntity) -> Unit,
     onRejectDistributorWithdrawal: (DistributorWithdrawalEntity) -> Unit,
+    onMarkReportResolved: (String, String) -> Unit,
     onUpdateFareRate: (VehicleType, Int, Int) -> Unit,
     onResetFareRates: () -> Unit,
     onUpdateCommissionPercent: (Double) -> Unit,
@@ -242,6 +246,13 @@ fun AdminDashboardScreen(
             onFilterSelect = onRideFilterSelect,
             onCancelRideRequest = { cancelRideTarget = it },
             onVerifyRidePayment = onVerifyRidePayment,
+            modifier = modifier
+        )
+
+        AdminTab.REPORTS -> AdminReportsContent(
+            reports = adminReports,
+            stats = stats,
+            onMarkResolved = onMarkReportResolved,
             modifier = modifier
         )
     }
@@ -604,6 +615,16 @@ private fun AdminOverviewContent(
                 subtitle = "Search, filter, or cancel any stuck ride",
                 icon = Icons.Rounded.Route,
                 onClick = { onNavigateTab(AdminTab.RIDES) }
+            )
+            QuickNavCard(
+                title = "Reports & Support",
+                subtitle = if (stats.pendingReportsCount > 0) {
+                    "${stats.pendingReportsCount} pending · ${stats.resolvedReportsCount} resolved of ${stats.totalReportsCount}"
+                } else {
+                    "${stats.totalReportsCount} total report(s) · ${stats.resolvedReportsCount} resolved"
+                },
+                icon = Icons.Rounded.SupportAgent,
+                onClick = { onNavigateTab(AdminTab.REPORTS) }
             )
 
             // Active / Stuck Rides Quick Cancel List

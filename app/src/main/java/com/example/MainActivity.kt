@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.SportsMotorsports
+import androidx.compose.material.icons.outlined.SupportAgent
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.rounded.Dashboard
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.SportsMotorsports
+import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
@@ -151,6 +153,13 @@ private val ADMIN_NAV_DESTINATIONS = listOf(
         selectedIcon = Icons.Rounded.ReceiptLong,
         unselectedIcon = Icons.Outlined.ReceiptLong,
         testTag = "admin_nav_rides"
+    ),
+    NavDestination(
+        tab = AdminTab.REPORTS,
+        label = "Reports",
+        selectedIcon = Icons.Rounded.SupportAgent,
+        unselectedIcon = Icons.Outlined.SupportAgent,
+        testTag = "admin_nav_reports"
     )
 )
 
@@ -211,12 +220,15 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                 onlineUsers = uiState.distributorOnlineUsers,
                 earnings = uiState.currentDistributorEarnings,
                 withdrawals = uiState.currentDistributorWithdrawals,
+                reports = uiState.currentDistributorReports,
                 defaultCommissionPercent = uiState.defaultDistributorCommissionPercent,
                 allKycs = uiState.allKycs,
                 selectedTab = uiState.distributorTab,
                 onSelectTab = viewModel::selectDistributorTab,
                 onRegisterCaptain = viewModel::registerCaptainByDistributor,
                 onRequestWithdrawal = viewModel::requestDistributorWithdrawal,
+                onMarkReportResolved = viewModel::markReportResolved,
+                onForwardReportToAdmin = viewModel::forwardReportToAdmin,
                 onSyncNow = viewModel::syncNow,
                 onLogout = viewModel::logoutDistributor,
                 modifier = Modifier.padding(innerPadding)
@@ -319,6 +331,7 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                     allWithdrawals = uiState.allWithdrawals,
                     allDistributors = uiState.allDistributors,
                     allDistributorWithdrawals = uiState.allDistributorWithdrawals,
+                    adminReports = uiState.adminAssignedReports,
                     allRides = uiState.allRides,
                     rideSearchQuery = uiState.adminRideSearchQuery,
                     rideFilter = uiState.adminRideFilter,
@@ -335,6 +348,7 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                     onDeleteDistributor = viewModel::deleteDistributor,
                     onMarkDistributorWithdrawalPaid = viewModel::markDistributorWithdrawalPaid,
                     onRejectDistributorWithdrawal = viewModel::rejectDistributorWithdrawal,
+                    onMarkReportResolved = viewModel::markReportResolved,
                     onUpdateFareRate = viewModel::updateFareRate,
                     onResetFareRates = viewModel::resetFareRates,
                     onUpdateCommissionPercent = viewModel::updateCommissionPercent,
@@ -534,10 +548,12 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                     ProfileScreen(
                         user = currentUser,
                         userRides = uiState.scopedRides,
+                        userReports = uiState.currentUserReports,
                         captainKyc = uiState.currentCaptainKyc,
                         cloudSyncState = uiState.cloudSyncState,
                         onUpdateProfile = viewModel::updateUserProfile,
                         onSelectDefaultPayment = viewModel::selectPaymentMethod,
+                        onSubmitReport = viewModel::submitReport,
                         onSyncNow = viewModel::syncNow,
                         onLogout = viewModel::logout
                     )

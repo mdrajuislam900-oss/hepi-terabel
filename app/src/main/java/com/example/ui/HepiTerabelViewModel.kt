@@ -8,6 +8,7 @@ import com.example.data.local.CaptainSessionEntity
 import com.example.data.local.DistributorEarningEntity
 import com.example.data.local.DistributorEntity
 import com.example.data.local.DistributorWithdrawalEntity
+import com.example.data.local.ReportEntity
 import com.example.data.local.RideEntity
 import com.example.data.local.UserEntity
 import com.example.data.local.WithdrawalEntity
@@ -43,6 +44,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -62,7 +64,8 @@ enum class AdminTab {
     FARES,
     KYC,
     CAPTAINS,
-    RIDES
+    RIDES,
+    REPORTS
 }
 
 enum class AdminKycFilter(val label: String) {
@@ -89,7 +92,8 @@ enum class AdminCaptainsSubTab(val label: String) {
 enum class DistributorTab(val label: String) {
     ONLINE("Online Users"),
     TEAM("My Team"),
-    WALLET("Wallet")
+    WALLET("Wallet"),
+    REPORTS("Reports / Help")
 }
 
 data class DistributorLoginDraft(
@@ -158,7 +162,11 @@ data class AdminOverviewStats(
     val totalUpiCollected: Double = 0.0,
     val totalCommissionEarned: Double = 0.0,
     val pendingWithdrawalsCount: Int = 0,
-    val pendingDistributorWithdrawalsCount: Int = 0
+    val pendingDistributorWithdrawalsCount: Int = 0,
+    val totalDistributors: Int = 0,
+    val totalReportsCount: Int = 0,
+    val resolvedReportsCount: Int = 0,
+    val pendingReportsCount: Int = 0
 )
 
 data class IncomingRideRequest(
@@ -206,10 +214,12 @@ data class MainUiState(
     val allDistributors: List<DistributorEntity> = emptyList(),
     val allDistributorEarnings: List<DistributorEarningEntity> = emptyList(),
     val allDistributorWithdrawals: List<DistributorWithdrawalEntity> = emptyList(),
+    val allReports: List<ReportEntity> = emptyList(),
     val activeDistributor: DistributorEntity? = null,
     val isDistributorLoginOpen: Boolean = false,
     val distributorLoginDraft: DistributorLoginDraft = DistributorLoginDraft(),
-    val distributorTab: DistributorTab = DistributorTab.ONLINE
+    val distributorTab: DistributorTab = DistributorTab.ONLINE,
+    val isLoggedOut: Boolean = false
 ) {
     val distributorTeamUsers: List<UserEntity>
         get() {
@@ -235,6 +245,31 @@ data class MainUiState(
                 .filter { it.distributorId.equals(distId, ignoreCase = true) }
                 .sortedByDescending { it.requestedAt }
         }
+
+    val currentUserReports: List<ReportEntity>
+        get() {
+            val phone = currentUser?.phone ?: return emptyList()
+            return allReports
+                .filter { it.reporterPhone == phone || it.reporterId == phone }
+                .sortedByDescending { it.createdAt }
+        }
+
+    val currentDistributorReports: List<ReportEntity>
+        get() {
+            val distId = activeDistributor?.id ?: return emptyList()
+            return allReports.filter { r ->
+                r.distributorId.equals(distId, ignoreCase = true) ||
+                    (r.distributorId.isBlank() && r.targetRole.equals(ReportEntity.ROLE_DISTRIBUTOR, ignoreCase = true))
+            }.sortedByDescending { it.createdAt }
+        }
+
+    val adminAssignedReports: List<ReportEntity>
+        get() = allReports.filter { r ->
+            r.assignedTo.equals(ReportEntity.ROLE_ADMIN, ignoreCase = true) ||
+                r.targetRole.equals(ReportEntity.ROLE_ADMIN, ignoreCase = true) ||
+                r.isForwarded
+        }.sortedByDescending { it.createdAt }
+
     val currentCaptainKyc: CaptainKycEntity?
         get() = currentUser?.phone?.let { allKycs[it] }
 
@@ -318,8 +353,10 @@ class HepiTerabelViewModel(
 ) : ViewModel() {
 
     private val _sessionPhone = MutableStateFlow(repository.getActiveSessionPhone())
+    private val _isLoggedOut = MutableStateFlow(repository.getActiveSessionPhone().isNullOrBlank())
     private val _currentUser = MutableStateFlow<UserEntity?>(null)
     private val _isInitialized = MutableStateFlow(false)
+    private var userObserverJob: Job? = null
 
     private val _currentTab = MutableStateFlow(MainTab.HOME)
     private val _adminTab = MutableStateFlow(AdminTab.OVERVIEW)
@@ -368,17 +405,25 @@ class HepiTerabelViewModel(
         }
 
         viewModelScope.launch {
-            _sessionPhone.collect { phone ->
-                if (phone.isNullOrBlank()) {
+            _sessionPhone.collectLatest { phone ->
+                userObserverJob?.cancel()
+                if (phone.isNullOrBlank() || _isLoggedOut.value) {
                     _currentUser.value = null
                     _isInitialized.value = true
                 } else {
-                    repository.observeUser(phone).collect { user ->
-                        _currentUser.value = user
-                        _isInitialized.value = true
-                        user?.let { u ->
-                            _bookingDraft.update { draft ->
-                                draft.copy(paymentMethod = u.paymentPref())
+                    userObserverJob = launch {
+                        repository.observeUser(phone).collect { user ->
+                            // Guard against background Room/Firebase updates re-authenticating a logged-out user
+                            if (_isLoggedOut.value || _sessionPhone.value != phone) {
+                                _currentUser.value = null
+                                return@collect
+                            }
+                            _currentUser.value = user
+                            _isInitialized.value = true
+                            user?.let { u ->
+                                _bookingDraft.update { draft ->
+                                    draft.copy(paymentMethod = u.paymentPref())
+                                }
                             }
                         }
                     }
@@ -468,9 +513,16 @@ class HepiTerabelViewModel(
     private val distributorFlow = combine(
         distributorCoreFlow,
         repository.allDistributorEarnings,
-        repository.allDistributorWithdrawals
-    ) { core, earnings, withdrawals ->
-        core.copy(earnings = earnings, withdrawals = withdrawals)
+        repository.allDistributorWithdrawals,
+        repository.allReports,
+        _isLoggedOut
+    ) { core, earnings, withdrawals, reports, loggedOut ->
+        core.copy(
+            earnings = earnings,
+            withdrawals = withdrawals,
+            reports = reports,
+            isLoggedOut = loggedOut
+        )
     }
 
     private val financeAndLocationFlow = combine(
@@ -489,7 +541,7 @@ class HepiTerabelViewModel(
         financeAndLocationFlow
     ) { primary, rides, admin, extras, (finance, location, dist) ->
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(rides.nowMs))
-        val user = primary.currentUser
+        val user = if (dist.isLoggedOut) null else primary.currentUser
         val userRole = user?.userRole()
 
         // Strict Role & Profile Isolation: Users only see their own rides
@@ -595,10 +647,17 @@ class HepiTerabelViewModel(
         }
         val totalCaptains = admin.allUsers.count { it.userRole() == UserRole.CAPTAIN }
         val totalRiders = admin.allUsers.count { it.userRole() == UserRole.RIDER }
+        val adminReportsList = dist.reports.filter {
+            it.assignedTo.equals(ReportEntity.ROLE_ADMIN, ignoreCase = true) ||
+                it.targetRole.equals(ReportEntity.ROLE_ADMIN, ignoreCase = true) ||
+                it.isForwarded
+        }
+        val resolvedReportsCount = dist.reports.count { it.isResolved }
+        val pendingReportsCount = adminReportsList.count { !it.isResolved }
 
         MainUiState(
             isInitialized = primary.isInitialized,
-            currentUser = primary.currentUser,
+            currentUser = user,
             currentTab = primary.currentTab,
             adminTab = admin.adminTab,
             adminCaptainsSubTab = finance.adminCaptainsSubTab,
@@ -638,7 +697,11 @@ class HepiTerabelViewModel(
                 totalUpiCollected = roundToTwoDecimals(totalUpiCollected),
                 totalCommissionEarned = roundToTwoDecimals(totalCommissionEarned),
                 pendingWithdrawalsCount = pendingWithdrawals,
-                pendingDistributorWithdrawalsCount = pendingDistributorWithdrawals
+                pendingDistributorWithdrawalsCount = pendingDistributorWithdrawals,
+                totalDistributors = dist.distributors.size,
+                totalReportsCount = dist.reports.size,
+                resolvedReportsCount = resolvedReportsCount,
+                pendingReportsCount = pendingReportsCount
             ),
             captainOtpInput = extras.captainOtpInput,
             captainOtpError = extras.captainOtpError,
@@ -650,9 +713,11 @@ class HepiTerabelViewModel(
             allDistributors = dist.distributors,
             allDistributorEarnings = dist.earnings,
             allDistributorWithdrawals = dist.withdrawals,
+            allReports = dist.reports,
             activeDistributor = dist.activeDistributorId?.let { id ->
                 dist.distributors.firstOrNull { it.id == id && it.isActive }
             },
+            isLoggedOut = dist.isLoggedOut,
             isDistributorLoginOpen = dist.isLoginOpen,
             distributorLoginDraft = dist.loginDraft,
             distributorTab = dist.tab
@@ -1024,6 +1089,7 @@ class HepiTerabelViewModel(
                     it.copy(adminErrorMessage = "Invalid Admin ID or Password")
                 }
             } else {
+                _isLoggedOut.value = false
                 _sessionPhone.value = admin.phone
                 _currentUser.value = admin
                 _loginDraft.value = LoginDraft()
@@ -1075,6 +1141,7 @@ class HepiTerabelViewModel(
         }
         viewModelScope.launch {
             val user = repository.loginOrRegisterUser(draft.name, draft.phone, draft.role)
+            _isLoggedOut.value = false
             _sessionPhone.value = user.phone
             _currentUser.value = user
             _loginDraft.value = LoginDraft()
@@ -1140,9 +1207,22 @@ class HepiTerabelViewModel(
 
     fun logout() {
         val phoneToClear = _currentUser.value?.phone ?: _sessionPhone.value
+        // 1. Flip explicit guard immediately so no background observer or sync can re-login
+        _isLoggedOut.value = true
+        // 2. Detach active observers & background search jobs
+        userObserverJob?.cancel()
+        userObserverJob = null
         placeSearchJob?.cancel()
+        placeSearchJob = null
+        // 3. Synchronously clear persisted active session keys before UI transition
+        repository.saveActiveSessionPhone(null)
+        repository.saveActiveDistributorId(null)
+        // 4. Reset all in-memory user/session/ride UI state cleanly
         _sessionPhone.value = null
         _currentUser.value = null
+        _activeDistributorId.value = null
+        _isDistributorLoginOpen.value = false
+        _distributorLoginDraft.value = DistributorLoginDraft()
         _loginDraft.value = LoginDraft()
         _bookingDraft.value = BookingDraft()
         _rideFilter.value = RideFilter.ALL
@@ -1158,6 +1238,62 @@ class HepiTerabelViewModel(
             repository.clearSessionOnLogout(phoneToClear)
         }
         emitMessage("Logged out cleanly")
+    }
+
+    // --- Reports / Help Support Tickets ---
+    fun submitReport(
+        subject: String,
+        message: String,
+        targetRoleForCaptain: String = ReportEntity.ROLE_DISTRIBUTOR
+    ): String? {
+        val user = if (_isLoggedOut.value) null else _currentUser.value
+        if (user == null) return "Please sign in first"
+        val cleanSubject = subject.trim()
+        val cleanMessage = message.trim()
+        when {
+            cleanSubject.length < 3 -> return "Enter a short subject (at least 3 characters)"
+            cleanMessage.length < 5 -> return "Describe your issue (at least 5 characters)"
+        }
+        val isCaptain = user.userRole() == UserRole.CAPTAIN
+        val reporterRole = if (isCaptain) ReportEntity.ROLE_CAPTAIN else ReportEntity.ROLE_RIDER
+        // Riders always route to Distributor; Captains choose Distributor or Admin
+        val targetRole = if (isCaptain && targetRoleForCaptain.equals(ReportEntity.ROLE_ADMIN, ignoreCase = true)) {
+            ReportEntity.ROLE_ADMIN
+        } else {
+            ReportEntity.ROLE_DISTRIBUTOR
+        }
+        viewModelScope.launch {
+            repository.submitReport(
+                reporterRole = reporterRole,
+                reporterId = user.phone,
+                reporterName = user.name,
+                reporterPhone = user.phone,
+                targetRole = targetRole,
+                distributorId = user.distributorId,
+                subject = cleanSubject,
+                message = cleanMessage
+            )
+            emitMessage(
+                if (targetRole == ReportEntity.ROLE_ADMIN) "Report sent to Admin!"
+                else "Report sent to Distributor!"
+            )
+        }
+        return null
+    }
+
+    fun markReportResolved(reportId: String, resolutionNote: String = "") {
+        viewModelScope.launch {
+            repository.markReportResolved(reportId, resolutionNote)
+            emitMessage("Report marked as Resolved ✓")
+        }
+    }
+
+    fun forwardReportToAdmin(reportId: String) {
+        val distId = uiState.value.activeDistributor?.id.orEmpty()
+        viewModelScope.launch {
+            repository.forwardReportToAdmin(reportId, distId)
+            emitMessage("Report forwarded to Admin!")
+        }
     }
 
     // --- Admin Actions ---
@@ -1673,7 +1809,9 @@ class HepiTerabelViewModel(
         val loginDraft: DistributorLoginDraft,
         val tab: DistributorTab,
         val earnings: List<DistributorEarningEntity> = emptyList(),
-        val withdrawals: List<DistributorWithdrawalEntity> = emptyList()
+        val withdrawals: List<DistributorWithdrawalEntity> = emptyList(),
+        val reports: List<ReportEntity> = emptyList(),
+        val isLoggedOut: Boolean = false
     )
 
     companion object {

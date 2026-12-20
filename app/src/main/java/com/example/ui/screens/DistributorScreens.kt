@@ -86,6 +86,7 @@ import com.example.data.local.CaptainKycEntity
 import com.example.data.local.DistributorEarningEntity
 import com.example.data.local.DistributorEntity
 import com.example.data.local.DistributorWithdrawalEntity
+import com.example.data.local.ReportEntity
 import com.example.data.local.UserEntity
 import com.example.data.model.UserRole
 import com.example.data.model.formatPercent
@@ -323,6 +324,7 @@ fun DistributorDashboardScreen(
     onlineUsers: List<UserEntity>,
     earnings: List<DistributorEarningEntity>,
     withdrawals: List<DistributorWithdrawalEntity>,
+    reports: List<ReportEntity>,
     defaultCommissionPercent: Double,
     allKycs: Map<String, CaptainKycEntity>,
     selectedTab: DistributorTab,
@@ -336,6 +338,8 @@ fun DistributorDashboardScreen(
         loginPin: String
     ) -> String?,
     onRequestWithdrawal: (amount: Double, upiId: String) -> String?,
+    onMarkReportResolved: (reportId: String, resolutionNote: String) -> Unit,
+    onForwardReportToAdmin: (reportId: String) -> Unit,
     onSyncNow: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier
@@ -574,14 +578,17 @@ fun DistributorDashboardScreen(
                 )
             }
 
-            // Tab Switcher: Online Users | My Team | Wallet
+            // Tab Switcher: Online | Team | Wallet | Reports
+            val openReportsCount = reports.count {
+                !it.isResolved && it.assignedTo.equals(ReportEntity.ROLE_DISTRIBUTOR, ignoreCase = true)
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(SurfaceVariantLight)
                     .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 DistributorTab.entries.forEach { tab ->
                     val selected = selectedTab == tab
@@ -589,6 +596,7 @@ fun DistributorDashboardScreen(
                         DistributorTab.ONLINE -> "Online (${onlineUsers.size})"
                         DistributorTab.TEAM -> "Team (${teamUsers.size})"
                         DistributorTab.WALLET -> "Wallet"
+                        DistributorTab.REPORTS -> if (openReportsCount > 0) "Reports ($openReportsCount)" else "Reports"
                     }
                     Surface(
                         onClick = { onSelectTab(tab) },
@@ -602,7 +610,7 @@ fun DistributorDashboardScreen(
                         Box(contentAlignment = Alignment.Center) {
                             Text(
                                 text = label,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = if (selected) BrandYellow else BrandBlack,
                                 maxLines = 1,
@@ -620,6 +628,13 @@ fun DistributorDashboardScreen(
                     earnings = earnings,
                     withdrawals = withdrawals,
                     onOpenWithdrawDialog = { showWithdrawDialog = true },
+                    modifier = Modifier.weight(1f)
+                )
+            } else if (selectedTab == DistributorTab.REPORTS) {
+                DistributorReportsContent(
+                    reports = reports,
+                    onMarkResolved = onMarkReportResolved,
+                    onForwardToAdmin = onForwardReportToAdmin,
                     modifier = Modifier.weight(1f)
                 )
             } else if (displayedUsers.isEmpty()) {

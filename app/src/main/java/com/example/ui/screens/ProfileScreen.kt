@@ -66,6 +66,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import com.example.data.local.CaptainKycEntity
+import com.example.data.local.ReportEntity
 import com.example.data.local.RideEntity
 import com.example.data.local.UserEntity
 import com.example.data.model.PaymentMethod
@@ -95,6 +96,7 @@ import kotlinx.coroutines.launch
 fun ProfileScreen(
     user: UserEntity,
     userRides: List<RideEntity>,
+    userReports: List<ReportEntity>,
     captainKyc: CaptainKycEntity?,
     cloudSyncState: CloudSyncState,
     onUpdateProfile: (
@@ -104,12 +106,14 @@ fun ProfileScreen(
         vehicleNumber: String?
     ) -> String?,
     onSelectDefaultPayment: (PaymentMethod) -> Unit,
+    onSubmitReport: (subject: String, message: String, targetRole: String) -> String?,
     onSyncNow: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showLogoutDialog by remember { mutableStateOf(false) }
     var showEditDialog by remember { mutableStateOf(false) }
+    var showReportDialog by remember { mutableStateOf(false) }
 
     val currentRole = user.userRole()
     val isCaptain = currentRole == UserRole.CAPTAIN
@@ -478,6 +482,12 @@ fun ProfileScreen(
                 }
             }
 
+            // Report / Help Support Tickets Card (Rider -> Distributor; Captain -> Distributor or Admin)
+            UserReportsHistoryCard(
+                reports = userReports,
+                onNewReportClick = { showReportDialog = true }
+            )
+
             // Logout Button
             OutlinedButton(
                 onClick = { showLogoutDialog = true },
@@ -516,6 +526,18 @@ fun ProfileScreen(
             onSave = { name, photoB64, vehType, vehNum ->
                 val error = onUpdateProfile(name, photoB64, vehType, vehNum)
                 if (error == null) showEditDialog = false
+                error
+            }
+        )
+    }
+
+    if (showReportDialog) {
+        SubmitReportDialog(
+            isCaptain = isCaptain,
+            onDismiss = { showReportDialog = false },
+            onSubmit = { subject, message, targetRole ->
+                val error = onSubmitReport(subject, message, targetRole)
+                if (error == null) showReportDialog = false
                 error
             }
         )

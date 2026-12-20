@@ -6,6 +6,7 @@ import com.example.data.local.DistributorEntity
 import com.example.data.local.DistributorWithdrawalEntity
 import com.example.data.local.FareRateEntity
 import com.example.data.local.PlatformSettingsEntity
+import com.example.data.local.ReportEntity
 import com.example.data.local.RideEntity
 import com.example.data.local.UserEntity
 import com.example.data.local.WithdrawalEntity
@@ -50,7 +51,8 @@ data class RemoteSnapshot(
     val withdrawals: List<WithdrawalEntity>,
     val distributors: List<DistributorEntity> = emptyList(),
     val distributorEarnings: List<DistributorEarningEntity> = emptyList(),
-    val distributorWithdrawals: List<DistributorWithdrawalEntity> = emptyList()
+    val distributorWithdrawals: List<DistributorWithdrawalEntity> = emptyList(),
+    val reports: List<ReportEntity> = emptyList()
 )
 
 sealed class FetchResult<out T> {
@@ -112,6 +114,9 @@ class FirebaseRtdbClient(
             val distWithdrawalsResult = getJson("distributorWithdrawals")
             val distWithdrawalsObj = (distWithdrawalsResult as? FetchResult.Success)?.data
 
+            val reportsResult = getJson("reports")
+            val reportsObj = (reportsResult as? FetchResult.Success)?.data
+
             val (parsedUsers, kycs) = parseUsersAndKycs((usersResult as FetchResult.Success).data)
             val users = mergeCaptainsNode(parsedUsers, kycs, captainsObj)
             val rides = parseRides((ridesResult as FetchResult.Success).data)
@@ -120,6 +125,7 @@ class FirebaseRtdbClient(
             val withdrawals = parseWithdrawals((withdrawalsResult as FetchResult.Success).data)
             val (distributors, distEarnings) = parseDistributorsAndEarnings(distributorsObj)
             val distWithdrawals = parseDistributorWithdrawals(distWithdrawalsObj)
+            val reports = parseReports(reportsObj)
 
             FetchResult.Success(
                 RemoteSnapshot(
@@ -131,7 +137,8 @@ class FirebaseRtdbClient(
                     withdrawals = withdrawals,
                     distributors = distributors,
                     distributorEarnings = distEarnings,
-                    distributorWithdrawals = distWithdrawals
+                    distributorWithdrawals = distWithdrawals,
+                    reports = reports
                 )
             )
         } catch (e: IOException) {
@@ -364,6 +371,9 @@ class FirebaseRtdbClient(
 
     suspend fun putDistributorWithdrawal(withdrawal: DistributorWithdrawalEntity): FetchResult<Unit> =
         putJson("distributorWithdrawals/${withdrawal.id}", withdrawal.toJson())
+
+    suspend fun putReport(report: ReportEntity): FetchResult<Unit> =
+        putJson("reports/${report.id}", report.toJson())
 
     suspend fun patchDistributorStatus(
         id: String,
@@ -1077,6 +1087,80 @@ class FirebaseRtdbClient(
         put("status", status)
         put("requestedAt", requestedAt)
         put("paidAt", paidAt ?: JSONObject.NULL)
+        put("updatedAt", updatedAt)
+    }
+
+    private fun parseReports(obj: JSONObject?): List<ReportEntity> {
+        if (obj == null) return emptyList()
+        val list = mutableListOf<ReportEntity>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val item = obj.optJSONObject(key) ?: continue
+            val id = item.optString("id", key).ifBlank { key }
+            val createdAt = item.optLong("createdAt", System.currentTimeMillis())
+            val rawStatus = item.optString("status", ReportEntity.STATUS_OPEN).lowercase(Locale.US)
+            val normalizedStatus = when (rawStatus) {
+                "forwarded" -> ReportEntity.STATUS_FORWARDED
+                "resolved", "completed" -> ReportEntity.STATUS_RESOLVED
+                else -> ReportEntity.STATUS_OPEN
+            }
+            val rawTarget = item.optString("targetRole", ReportEntity.ROLE_DISTRIBUTOR)
+            val normalizedTarget = if (rawTarget.equals("admin", ignoreCase = true)) {
+                ReportEntity.ROLE_ADMIN
+            } else {
+                ReportEntity.ROLE_DISTRIBUTOR
+            }
+            val rawAssigned = item.optString("assignedTo", normalizedTarget)
+            val normalizedAssigned = if (rawAssigned.equals("admin", ignoreCase = true)) {
+                ReportEntity.ROLE_ADMIN
+            } else {
+                ReportEntity.ROLE_DISTRIBUTOR
+            }
+            val rawReporterRole = item.optString("reporterRole", ReportEntity.ROLE_RIDER)
+            val normalizedReporterRole = if (rawReporterRole.equals("captain", ignoreCase = true)) {
+                ReportEntity.ROLE_CAPTAIN
+            } else {
+                ReportEntity.ROLE_RIDER
+            }
+            list.add(
+                ReportEntity(
+                    id = id,
+                    reporterRole = normalizedReporterRole,
+                    reporterId = item.optString("reporterId", item.optString("reporterPhone", "")),
+                    reporterName = item.optString("reporterName", "User"),
+                    reporterPhone = item.optString("reporterPhone", ""),
+                    targetRole = normalizedTarget,
+                    distributorId = item.optString("distributorId", ""),
+                    subject = item.optString("subject", "Support Issue"),
+                    message = item.optString("message", ""),
+                    status = normalizedStatus,
+                    assignedTo = normalizedAssigned,
+                    resolutionNote = item.optString("resolutionNote", ""),
+                    forwardedByDistributorId = item.optString("forwardedByDistributorId", ""),
+                    createdAt = createdAt,
+                    updatedAt = item.optLong("updatedAt", createdAt)
+                )
+            )
+        }
+        return list.sortedByDescending { it.createdAt }
+    }
+
+    private fun ReportEntity.toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("reporterRole", reporterRole)
+        put("reporterId", reporterId)
+        put("reporterName", reporterName)
+        put("reporterPhone", reporterPhone)
+        put("targetRole", targetRole)
+        put("distributorId", distributorId)
+        put("subject", subject)
+        put("message", message)
+        put("status", status)
+        put("assignedTo", assignedTo)
+        put("resolutionNote", resolutionNote)
+        put("forwardedByDistributorId", forwardedByDistributorId)
+        put("createdAt", createdAt)
         put("updatedAt", updatedAt)
     }
 
