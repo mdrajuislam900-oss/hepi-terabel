@@ -43,6 +43,25 @@ object ImageBase64Util {
         }
     }
 
+    suspend fun bitmapToCompressedBase64(
+        bitmap: Bitmap,
+        maxDimensionPx: Int = 520,
+        jpegQuality: Int = 62
+    ): String? = withContext(Dispatchers.IO) {
+        try {
+            val scaled = scaleDownIfNeeded(bitmap, maxDimensionPx)
+            val outputStream = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality, outputStream)
+            val bytes = outputStream.toByteArray()
+
+            if (scaled !== bitmap) scaled.recycle()
+
+            Base64.encodeToString(bytes, Base64.NO_WRAP)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun decodeBase64ToImageBitmap(base64: String?): ImageBitmap? {
         if (base64.isNullOrBlank()) return null
         return try {

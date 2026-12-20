@@ -299,7 +299,23 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                 allKycs = uiState.allKycs,
                 selectedTab = uiState.distributorTab,
                 onSelectTab = viewModel::selectDistributorTab,
-                onRegisterCaptain = viewModel::registerCaptainByDistributor,
+                onRegisterCaptain = { name, phone, email, vehicleType, vehicleNumber, docNumber, loginPin, aadhaarFront, aadhaarBack, dlPhoto, rcPhoto, onResult ->
+                    viewModel.registerCaptainByDistributor(
+                        context = context,
+                        name = name,
+                        phone = phone,
+                        email = email,
+                        vehicleType = vehicleType,
+                        vehicleNumber = vehicleNumber,
+                        documentIdNumber = docNumber,
+                        loginPin = loginPin,
+                        aadhaarFrontBase64 = aadhaarFront,
+                        aadhaarBackBase64 = aadhaarBack,
+                        dlPhotoBase64 = dlPhoto,
+                        rcPhotoBase64 = rcPhoto,
+                        onResult = onResult
+                    )
+                },
                 onRequestWithdrawal = viewModel::requestDistributorWithdrawal,
                 onMarkReportResolved = viewModel::markReportResolved,
                 onForwardReportToAdmin = viewModel::forwardReportToAdmin,

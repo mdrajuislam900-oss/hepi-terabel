@@ -186,14 +186,21 @@ interface RideRepository {
     suspend fun markDistributorWithdrawalPaid(withdrawalId: String)
     suspend fun rejectDistributorWithdrawal(withdrawalId: String)
     suspend fun authenticateDistributor(usernameOrId: String, password: String): DistributorAuthResult
+    suspend fun checkCaptainRegistrationAvailability(phone: String, email: String): String?
     suspend fun registerCaptainUnderDistributor(
         distributorId: String,
         name: String,
         phone: String,
+        email: String,
+        uid: String,
         vehicleType: VehicleType,
         vehicleNumber: String,
         documentIdNumber: String,
-        loginPin: String
+        loginPin: String,
+        aadhaarFrontBase64: String,
+        aadhaarBackBase64: String,
+        dlPhotoBase64: String,
+        rcPhotoBase64: String
     ): UserEntity
 
     // Reports / Help Support Tickets
@@ -1799,16 +1806,46 @@ class LocalRoomRideRepository(
         return DistributorAuthResult.Success(matched)
     }
 
+    override suspend fun checkCaptainRegistrationAvailability(phone: String, email: String): String? {
+        val cleanPhone = phone.filter { it.isDigit() }.takeLast(10)
+        val cleanEmail = email.trim().lowercase(Locale.US)
+        if (cleanPhone.length != 10) return "Enter a valid 10-digit Phone Number"
+        if (cleanPhone == ADMIN_ID) return "This phone number is reserved and cannot be used."
+        if (cleanEmail.equals(ADMIN_EMAIL, ignoreCase = true)) {
+            return "This email address is reserved and cannot be used."
+        }
+        runCatching { syncWithCloud() }
+        val existingByPhone = dao.getUser(cleanPhone)
+        if (existingByPhone != null) {
+            return "A user with phone number +91 $cleanPhone is already registered."
+        }
+        val existingByEmail = dao.getAllUsersList().firstOrNull {
+            it.email.isNotBlank() && it.email.equals(cleanEmail, ignoreCase = true)
+        }
+        if (existingByEmail != null) {
+            return "An account with email $cleanEmail is already registered."
+        }
+        return null
+    }
+
     override suspend fun registerCaptainUnderDistributor(
         distributorId: String,
         name: String,
         phone: String,
+        email: String,
+        uid: String,
         vehicleType: VehicleType,
         vehicleNumber: String,
         documentIdNumber: String,
-        loginPin: String
+        loginPin: String,
+        aadhaarFrontBase64: String,
+        aadhaarBackBase64: String,
+        dlPhotoBase64: String,
+        rcPhotoBase64: String
     ): UserEntity {
         val cleanPhone = phone.filter { it.isDigit() }.takeLast(10)
+        val cleanEmail = email.trim().lowercase(Locale.US)
+        val cleanUid = uid.trim()
         val cleanPlate = vehicleNumber.trim().uppercase(Locale.US)
         val cleanDoc = documentIdNumber.trim()
         val now = System.currentTimeMillis()
@@ -1830,6 +1867,8 @@ class LocalRoomRideRepository(
             earnings = existing?.earnings ?: 0,
             distributorId = distributorId,
             loginPin = loginPin.trim(),
+            uid = cleanUid.ifBlank { existing?.uid.orEmpty() },
+            email = cleanEmail.ifBlank { existing?.email.orEmpty() },
             updatedAt = now
         )
         dao.upsertUser(user)
@@ -1842,11 +1881,16 @@ class LocalRoomRideRepository(
             vehicleType = vehicleType.name,
             vehicleNumber = cleanPlate,
             aadhaarNumber = if (isAadhaar) digitsOnlyDoc else "",
+            aadhaarFrontBase64 = aadhaarFrontBase64,
+            aadhaarBackBase64 = aadhaarBackBase64,
             dlNumber = if (!isAadhaar) cleanDoc.uppercase(Locale.US) else "",
+            dlPhotoBase64 = dlPhotoBase64,
+            rcNumber = cleanPlate,
+            rcPhotoBase64 = rcPhotoBase64,
             personalDone = true,
-            aadhaarDone = isAadhaar,
-            dlDone = !isAadhaar && cleanDoc.isNotBlank(),
-            rcDone = cleanPlate.isNotBlank(),
+            aadhaarDone = aadhaarFrontBase64.isNotBlank() && aadhaarBackBase64.isNotBlank(),
+            dlDone = dlPhotoBase64.isNotBlank(),
+            rcDone = cleanPlate.isNotBlank() && rcPhotoBase64.isNotBlank(),
             selfieDone = false,
             kycStatus = CaptainKycEntity.STATUS_PENDING,
             rejectionReason = "",
@@ -1854,11 +1898,10 @@ class LocalRoomRideRepository(
         )
         dao.upsertKyc(kyc)
 
-        syncScope.launch {
-            handleWriteResult(rtdbClient.putUser(user))
-            rtdbClient.putCaptainKyc(kyc)
-            rtdbClient.putCaptainProfile(user, kyc.kycStatus)
-        }
+        // Write email + KYC photos under both /users/{phone} and /captains/{phone}
+        handleWriteResult(rtdbClient.putUser(user))
+        handleWriteResult(rtdbClient.putCaptainKyc(kyc))
+        handleWriteResult(rtdbClient.putCaptainProfile(user, kyc.kycStatus, kyc))
         return user
     }
 

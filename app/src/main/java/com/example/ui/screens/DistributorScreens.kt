@@ -1,12 +1,16 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +42,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocationOn
@@ -45,6 +53,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.Visibility
@@ -66,12 +75,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -82,6 +94,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.util.ImageBase64Util
+import kotlinx.coroutines.launch
 import com.example.data.local.CaptainKycEntity
 import com.example.data.local.DistributorEarningEntity
 import com.example.data.local.DistributorEntity
@@ -332,11 +346,17 @@ fun DistributorDashboardScreen(
     onRegisterCaptain: (
         name: String,
         phone: String,
+        email: String,
         vehicleType: VehicleType,
         vehicleNumber: String,
         documentIdNumber: String,
-        loginPin: String
-    ) -> String?,
+        loginPin: String,
+        aadhaarFrontBase64: String,
+        aadhaarBackBase64: String,
+        dlPhotoBase64: String,
+        rcPhotoBase64: String,
+        onResult: (String?) -> Unit
+    ) -> Unit,
     onRequestWithdrawal: (amount: Double, upiId: String) -> String?,
     onMarkReportResolved: (reportId: String, resolutionNote: String) -> Unit,
     onForwardReportToAdmin: (reportId: String) -> Unit,
@@ -708,10 +728,23 @@ fun DistributorDashboardScreen(
             distributorName = distributor.name,
             distributorId = distributor.id,
             onDismiss = { showRegisterDialog = false },
-            onSubmit = { name, phone, vehType, vehNo, docNo, pin ->
-                val err = onRegisterCaptain(name, phone, vehType, vehNo, docNo, pin)
-                if (err == null) showRegisterDialog = false
-                err
+            onSubmit = { name, phone, email, vehType, vehNo, docNo, pin, aadhaarFront, aadhaarBack, dlPhoto, rcPhoto, onResult ->
+                onRegisterCaptain(
+                    name,
+                    phone,
+                    email,
+                    vehType,
+                    vehNo,
+                    docNo,
+                    pin,
+                    aadhaarFront,
+                    aadhaarBack,
+                    dlPhoto,
+                    rcPhoto
+                ) { err ->
+                    onResult(err)
+                    if (err == null) showRegisterDialog = false
+                }
             }
         )
     }
@@ -832,6 +865,15 @@ private fun DistributorTeamMemberCard(
                             color = BrandMuted
                         )
                     }
+                    if (user.email.isNotBlank()) {
+                        Text(
+                            text = user.email,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Surface(
@@ -906,6 +948,13 @@ private fun DistributorTeamMemberCard(
     }
 }
 
+private enum class DistributorDocSlot {
+    AADHAAR_FRONT,
+    AADHAAR_BACK,
+    DRIVING_LICENCE,
+    VEHICLE_RC
+}
+
 @Composable
 private fun RegisterCaptainByDistributorDialog(
     distributorName: String,
@@ -914,29 +963,110 @@ private fun RegisterCaptainByDistributorDialog(
     onSubmit: (
         name: String,
         phone: String,
+        email: String,
         vehicleType: VehicleType,
         vehicleNumber: String,
         documentIdNumber: String,
-        loginPin: String
-    ) -> String?
+        loginPin: String,
+        aadhaarFrontBase64: String,
+        aadhaarBackBase64: String,
+        dlPhotoBase64: String,
+        rcPhotoBase64: String,
+        onResult: (String?) -> Unit
+    ) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     var name by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
     var selectedVehicle by remember { mutableStateOf(VehicleType.BIKE) }
     var vehicleNumber by remember { mutableStateOf("") }
     var docNumber by remember { mutableStateOf("") }
     var loginPin by remember { mutableStateOf("") }
     var pinVisible by remember { mutableStateOf(false) }
+
+    var aadhaarFrontBase64 by remember { mutableStateOf("") }
+    var aadhaarBackBase64 by remember { mutableStateOf("") }
+    var dlPhotoBase64 by remember { mutableStateOf("") }
+    var rcPhotoBase64 by remember { mutableStateOf("") }
+
+    var activePickerSlot by remember { mutableStateOf<DistributorDocSlot?>(null) }
+    var compressingSlot by remember { mutableStateOf<DistributorDocSlot?>(null) }
+    var isSubmitting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
+    fun applyBase64(slot: DistributorDocSlot, encoded: String) {
+        when (slot) {
+            DistributorDocSlot.AADHAAR_FRONT -> aadhaarFrontBase64 = encoded
+            DistributorDocSlot.AADHAAR_BACK -> aadhaarBackBase64 = encoded
+            DistributorDocSlot.DRIVING_LICENCE -> dlPhotoBase64 = encoded
+            DistributorDocSlot.VEHICLE_RC -> rcPhotoBase64 = encoded
+        }
+        errorMessage = null
+    }
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val slot = activePickerSlot
+        if (uri != null && slot != null) {
+            compressingSlot = slot
+            scope.launch {
+                val encoded = ImageBase64Util.uriToCompressedBase64(
+                    context = context,
+                    uri = uri,
+                    maxDimensionPx = 560,
+                    jpegQuality = 65
+                )
+                compressingSlot = null
+                if (encoded != null) {
+                    applyBase64(slot, encoded)
+                } else {
+                    errorMessage = "Could not load selected image. Please try another photo."
+                }
+            }
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview()
+    ) { bitmap ->
+        val slot = activePickerSlot
+        if (bitmap != null && slot != null) {
+            compressingSlot = slot
+            scope.launch {
+                val encoded = ImageBase64Util.bitmapToCompressedBase64(
+                    bitmap = bitmap,
+                    maxDimensionPx = 560,
+                    jpegQuality = 65
+                )
+                compressingSlot = null
+                if (encoded != null) {
+                    applyBase64(slot, encoded)
+                } else {
+                    errorMessage = "Could not process captured photo. Please try again."
+                }
+            }
+        }
+    }
+
+    val uploadedDocsCount = listOf(
+        aadhaarFrontBase64,
+        aadhaarBackBase64,
+        dlPhotoBase64,
+        rcPhotoBase64
+    ).count { it.isNotBlank() }
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp),
+                .padding(horizontal = 16.dp, vertical = 20.dp),
             shape = RoundedCornerShape(26.dp),
             color = SurfaceCard,
             shadowElevation = 8.dp
@@ -965,7 +1095,7 @@ private fun RegisterCaptainByDistributorDialog(
                             modifier = Modifier.size(22.dp)
                         )
                     }
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Register New Captain",
                             style = MaterialTheme.typography.titleLarge,
@@ -985,6 +1115,7 @@ private fun RegisterCaptainByDistributorDialog(
                     onValueChange = { name = it; errorMessage = null },
                     label = { Text("Captain Full Name") },
                     singleLine = true,
+                    enabled = !isSubmitting,
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = BrandBlack,
@@ -1003,6 +1134,7 @@ private fun RegisterCaptainByDistributorDialog(
                     },
                     label = { Text("Phone Number (10 digits)") },
                     singleLine = true,
+                    enabled = !isSubmitting,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -1012,6 +1144,31 @@ private fun RegisterCaptainByDistributorDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("dist_reg_cap_phone")
+                )
+
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it; errorMessage = null },
+                    label = { Text("Email Address (Captain Login)") },
+                    placeholder = { Text("e.g., captain@example.com") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Email,
+                            contentDescription = "Email Address",
+                            tint = BrandBlack
+                        )
+                    },
+                    singleLine = true,
+                    enabled = !isSubmitting,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BrandBlack,
+                        unfocusedBorderColor = OutlineLight
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dist_reg_cap_email")
                 )
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1028,7 +1185,7 @@ private fun RegisterCaptainByDistributorDialog(
                         VehicleType.entries.forEach { vehicle ->
                             val selected = selectedVehicle == vehicle
                             Surface(
-                                onClick = { selectedVehicle = vehicle },
+                                onClick = { if (!isSubmitting) selectedVehicle = vehicle },
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (selected) BrandBlack else SurfaceVariantLight,
                                 modifier = Modifier
@@ -1070,6 +1227,7 @@ private fun RegisterCaptainByDistributorDialog(
                     label = { Text("Vehicle Number") },
                     placeholder = { Text("e.g., WB 66 AB 1234") },
                     singleLine = true,
+                    enabled = !isSubmitting,
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = BrandBlack,
@@ -1085,6 +1243,7 @@ private fun RegisterCaptainByDistributorDialog(
                     onValueChange = { docNumber = it; errorMessage = null },
                     label = { Text("Aadhaar / Driving Licence No") },
                     singleLine = true,
+                    enabled = !isSubmitting,
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = BrandBlack,
@@ -1098,8 +1257,9 @@ private fun RegisterCaptainByDistributorDialog(
                 OutlinedTextField(
                     value = loginPin,
                     onValueChange = { loginPin = it; errorMessage = null },
-                    label = { Text("Login Password / PIN") },
+                    label = { Text("Login Password (min 6 characters)") },
                     singleLine = true,
+                    enabled = !isSubmitting,
                     visualTransformation = if (pinVisible) {
                         VisualTransformation.None
                     } else {
@@ -1113,7 +1273,7 @@ private fun RegisterCaptainByDistributorDialog(
                                 } else {
                                     Icons.Rounded.Visibility
                                 },
-                                contentDescription = if (pinVisible) "Hide PIN" else "Show PIN"
+                                contentDescription = if (pinVisible) "Hide Password" else "Show Password"
                             )
                         }
                     },
@@ -1127,13 +1287,143 @@ private fun RegisterCaptainByDistributorDialog(
                         .testTag("dist_reg_cap_pin")
                 )
 
+                // Document Upload / KYC Photos Section
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = SurfaceVariantLight.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, OutlineLight, RoundedCornerShape(16.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Badge,
+                                    contentDescription = null,
+                                    tint = BrandBlack,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "KYC Document Photos",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = BrandBlack
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (uploadedDocsCount == 4) StatusGreenSoft else BrandYellowSoft
+                            ) {
+                                Text(
+                                    text = "$uploadedDocsCount/4 Uploaded",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (uploadedDocsCount == 4) StatusGreen else BrandBlack,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
+                        DistributorKycDocUploadCard(
+                            title = "Aadhaar Card — Front",
+                            subtitle = "Clear front photo with name & number",
+                            base64Image = aadhaarFrontBase64,
+                            isCompressing = compressingSlot == DistributorDocSlot.AADHAAR_FRONT,
+                            enabled = !isSubmitting,
+                            tagPrefix = "dist_reg_doc_aadhaar_front",
+                            onPickGallery = {
+                                activePickerSlot = DistributorDocSlot.AADHAAR_FRONT
+                                galleryLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onTakeCamera = {
+                                activePickerSlot = DistributorDocSlot.AADHAAR_FRONT
+                                cameraLauncher.launch(null)
+                            },
+                            onRemove = { aadhaarFrontBase64 = "" }
+                        )
+
+                        DistributorKycDocUploadCard(
+                            title = "Aadhaar Card — Back",
+                            subtitle = "Clear back photo with address",
+                            base64Image = aadhaarBackBase64,
+                            isCompressing = compressingSlot == DistributorDocSlot.AADHAAR_BACK,
+                            enabled = !isSubmitting,
+                            tagPrefix = "dist_reg_doc_aadhaar_back",
+                            onPickGallery = {
+                                activePickerSlot = DistributorDocSlot.AADHAAR_BACK
+                                galleryLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onTakeCamera = {
+                                activePickerSlot = DistributorDocSlot.AADHAAR_BACK
+                                cameraLauncher.launch(null)
+                            },
+                            onRemove = { aadhaarBackBase64 = "" }
+                        )
+
+                        DistributorKycDocUploadCard(
+                            title = "Driving Licence Photo",
+                            subtitle = "Valid DL showing number & validity",
+                            base64Image = dlPhotoBase64,
+                            isCompressing = compressingSlot == DistributorDocSlot.DRIVING_LICENCE,
+                            enabled = !isSubmitting,
+                            tagPrefix = "dist_reg_doc_dl",
+                            onPickGallery = {
+                                activePickerSlot = DistributorDocSlot.DRIVING_LICENCE
+                                galleryLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onTakeCamera = {
+                                activePickerSlot = DistributorDocSlot.DRIVING_LICENCE
+                                cameraLauncher.launch(null)
+                            },
+                            onRemove = { dlPhotoBase64 = "" }
+                        )
+
+                        DistributorKycDocUploadCard(
+                            title = "Vehicle RC / Number Plate",
+                            subtitle = "RC card or clear vehicle plate photo",
+                            base64Image = rcPhotoBase64,
+                            isCompressing = compressingSlot == DistributorDocSlot.VEHICLE_RC,
+                            enabled = !isSubmitting,
+                            tagPrefix = "dist_reg_doc_rc",
+                            onPickGallery = {
+                                activePickerSlot = DistributorDocSlot.VEHICLE_RC
+                                galleryLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onTakeCamera = {
+                                activePickerSlot = DistributorDocSlot.VEHICLE_RC
+                                cameraLauncher.launch(null)
+                            },
+                            onRemove = { rcPhotoBase64 = "" }
+                        )
+                    }
+                }
+
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = BrandYellowSoft,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Account will be saved as \"Pending Admin Verification\" under /users & /captains with distributorId: $distributorId.",
+                        text = "Email login & KYC photos are saved under /users & /captains as \"Pending Admin Verification\" (distributorId: $distributorId).",
                         style = MaterialTheme.typography.labelSmall,
                         color = BrandBlack,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -1162,6 +1452,7 @@ private fun RegisterCaptainByDistributorDialog(
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
+                        enabled = !isSubmitting,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -1171,15 +1462,30 @@ private fun RegisterCaptainByDistributorDialog(
                     }
                     Button(
                         onClick = {
-                            errorMessage = onSubmit(
+                            if (compressingSlot != null) {
+                                errorMessage = "Please wait for photo upload to finish."
+                                return@Button
+                            }
+                            isSubmitting = true
+                            errorMessage = null
+                            onSubmit(
                                 name,
                                 phone,
+                                email,
                                 selectedVehicle,
                                 vehicleNumber,
                                 docNumber,
-                                loginPin
-                            )
+                                loginPin,
+                                aadhaarFrontBase64,
+                                aadhaarBackBase64,
+                                dlPhotoBase64,
+                                rcPhotoBase64
+                            ) { err ->
+                                isSubmitting = false
+                                errorMessage = err
+                            }
                         },
+                        enabled = !isSubmitting && compressingSlot == null,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = BrandBlack,
@@ -1190,12 +1496,194 @@ private fun RegisterCaptainByDistributorDialog(
                             .height(48.dp)
                             .testTag("dist_reg_cap_submit")
                     ) {
-                        Text(
-                            text = "Register",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
+                        if (isSubmitting) {
+                            CircularProgressIndicator(
+                                color = BrandYellow,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        } else {
+                            Text(
+                                text = "Register",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DistributorKycDocUploadCard(
+    title: String,
+    subtitle: String,
+    base64Image: String,
+    isCompressing: Boolean,
+    enabled: Boolean,
+    tagPrefix: String,
+    onPickGallery: () -> Unit,
+    onTakeCamera: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val bitmap = remember(base64Image) { ImageBase64Util.decodeBase64ToImageBitmap(base64Image) }
+    val hasPhoto = bitmap != null
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = SurfaceCard,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = 1.dp,
+                color = if (hasPhoto) StatusGreen else OutlineLight,
+                shape = RoundedCornerShape(14.dp)
+            )
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (hasPhoto) BrandBlack else BrandYellowSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when {
+                        isCompressing -> CircularProgressIndicator(
+                            color = BrandBlack,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        bitmap != null -> Image(
+                            bitmap = bitmap,
+                            contentDescription = "$title preview",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Rounded.PhotoLibrary,
+                            contentDescription = title,
+                            tint = BrandBlack,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = BrandBlack,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (hasPhoto) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = "Uploaded",
+                                tint = StatusGreen,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (hasPhoto) "Photo ready for Admin review" else subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasPhoto) StatusGreen else BrandMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (hasPhoto && enabled) {
+                    IconButton(
+                        onClick = onRemove,
+                        modifier = Modifier.testTag("${tagPrefix}_remove")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Remove $title",
+                            tint = StatusRed,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onPickGallery,
+                    enabled = enabled && !isCompressing,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("${tagPrefix}_gallery")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PhotoLibrary,
+                        contentDescription = null,
+                        tint = BrandBlack,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (hasPhoto) "Replace" else "Gallery",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = BrandBlack,
+                        maxLines = 1
+                    )
+                }
+
+                Button(
+                    onClick = onTakeCamera,
+                    enabled = enabled && !isCompressing,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BrandYellow,
+                        contentColor = BrandBlack
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("${tagPrefix}_camera")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CameraAlt,
+                        contentDescription = null,
+                        tint = BrandBlack,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Camera",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = BrandBlack,
+                        maxLines = 1
+                    )
                 }
             }
         }

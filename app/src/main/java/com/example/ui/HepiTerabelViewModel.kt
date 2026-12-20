@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Activity
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -967,39 +968,99 @@ class HepiTerabelViewModel(
 
     // --- Distributor Team Captain Registration ---
     fun registerCaptainByDistributor(
+        context: Context,
         name: String,
         phone: String,
+        email: String,
         vehicleType: VehicleType,
         vehicleNumber: String,
         documentIdNumber: String,
-        loginPin: String
-    ): String? {
-        val dist = uiState.value.activeDistributor ?: return "Distributor session expired"
+        loginPin: String,
+        aadhaarFrontBase64: String,
+        aadhaarBackBase64: String,
+        dlPhotoBase64: String,
+        rcPhotoBase64: String,
+        onResult: (String?) -> Unit
+    ) {
+        val dist = uiState.value.activeDistributor
+        if (dist == null) {
+            onResult("Distributor session expired")
+            return
+        }
         val cleanName = name.trim()
-        val cleanPhone = phone.filter { it.isDigit() }
+        val cleanPhone = phone.filter { it.isDigit() }.takeLast(10)
+        val cleanEmail = email.trim().lowercase()
         val cleanPlate = vehicleNumber.trim()
         val cleanDoc = documentIdNumber.trim()
-        val cleanPin = loginPin.trim()
-        when {
-            cleanName.length < 2 -> return "Enter Captain Name"
-            cleanPhone.length < 10 -> return "Enter a valid 10-digit Phone Number"
-            cleanPlate.length < 4 -> return "Enter Vehicle Number"
-            cleanDoc.length < 6 -> return "Enter Aadhaar (12 digits) or Licence No"
-            cleanPin.length < 4 -> return "Enter a 4+ character Password / PIN"
+        val cleanPin = loginPin
+
+        val validationError = when {
+            cleanName.length < 2 -> "Enter Captain Full Name"
+            cleanPhone.length != 10 -> "Enter a valid 10-digit Phone Number"
+            !android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches() ->
+                "Enter a valid Email Address for Captain login"
+            cleanEmail.equals(ADMIN_EMAIL, ignoreCase = true) ->
+                "This email address is reserved and cannot be used"
+            cleanPlate.length < 4 -> "Enter Vehicle Number"
+            cleanDoc.length < 6 -> "Enter Aadhaar (12 digits) or Driving Licence No"
+            cleanPin.length < 6 -> "Login Password must be at least 6 characters"
+            aadhaarFrontBase64.isBlank() -> "Upload Aadhaar Card Front Photo"
+            aadhaarBackBase64.isBlank() -> "Upload Aadhaar Card Back Photo"
+            dlPhotoBase64.isBlank() -> "Upload Driving Licence Photo"
+            rcPhotoBase64.isBlank() -> "Upload Vehicle RC / Number Plate Photo"
+            else -> null
         }
+        if (validationError != null) {
+            onResult(validationError)
+            return
+        }
+
         viewModelScope.launch {
-            repository.registerCaptainUnderDistributor(
-                distributorId = dist.id,
-                name = cleanName,
-                phone = cleanPhone,
-                vehicleType = vehicleType,
-                vehicleNumber = cleanPlate,
-                documentIdNumber = cleanDoc,
-                loginPin = cleanPin
-            )
-            emitMessage("Captain '$cleanName' registered (Pending Admin Verification)")
+            val availabilityError = repository.checkCaptainRegistrationAvailability(cleanPhone, cleanEmail)
+            if (availabilityError != null) {
+                onResult(availabilityError)
+                return@launch
+            }
+
+            emailAuthManager.provisionAccountInSecondaryApp(
+                context = context,
+                rawName = cleanName,
+                rawEmail = cleanEmail,
+                rawPassword = cleanPin
+            ) { authResult ->
+                when (authResult) {
+                    is EmailAuthResult.Error -> onResult(authResult.message)
+                    is EmailAuthResult.Success -> {
+                        viewModelScope.launch {
+                            try {
+                                repository.registerCaptainUnderDistributor(
+                                    distributorId = dist.id,
+                                    name = cleanName,
+                                    phone = cleanPhone,
+                                    email = authResult.user.email,
+                                    uid = authResult.user.uid,
+                                    vehicleType = vehicleType,
+                                    vehicleNumber = cleanPlate,
+                                    documentIdNumber = cleanDoc,
+                                    loginPin = cleanPin,
+                                    aadhaarFrontBase64 = aadhaarFrontBase64,
+                                    aadhaarBackBase64 = aadhaarBackBase64,
+                                    dlPhotoBase64 = dlPhotoBase64,
+                                    rcPhotoBase64 = rcPhotoBase64
+                                )
+                                emitMessage("Captain '$cleanName' registered (Pending Admin Verification)")
+                                onResult(null)
+                            } catch (e: Exception) {
+                                onResult(
+                                    e.localizedMessage?.takeIf { it.isNotBlank() }
+                                        ?: "Captain login created, but saving KYC failed. Please check internet connection."
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
-        return null
     }
 
     fun openAdminWithdrawals() {

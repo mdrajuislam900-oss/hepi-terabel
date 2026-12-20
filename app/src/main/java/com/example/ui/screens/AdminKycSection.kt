@@ -375,6 +375,22 @@ private fun AdminKycReviewModalContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = BrandMuted
                 )
+                if (captain.email.isNotBlank()) {
+                    Text(
+                        text = captain.email,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = BrandBlack
+                    )
+                }
+                if (captain.distributorId.isNotBlank()) {
+                    Text(
+                        text = "Distributor ID: ${captain.distributorId}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = BrandMuted
+                    )
+                }
             }
             Icon(
                 imageVector = Icons.Rounded.VerifiedUser,

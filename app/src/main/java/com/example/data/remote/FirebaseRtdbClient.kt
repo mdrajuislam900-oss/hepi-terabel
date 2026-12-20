@@ -174,7 +174,11 @@ class FirebaseRtdbClient(
             }
         )
 
-    suspend fun putCaptainProfile(user: UserEntity, kycStatus: String): FetchResult<Unit> =
+    suspend fun putCaptainProfile(
+        user: UserEntity,
+        kycStatus: String,
+        kyc: CaptainKycEntity? = null
+    ): FetchResult<Unit> =
         patchJson(
             "captains/${user.phone}",
             JSONObject().apply {
@@ -192,6 +196,9 @@ class FirebaseRtdbClient(
                 if (user.email.isNotBlank()) put("email", user.email)
                 if (user.phone.length == 10 && user.phone.all { it.isDigit() }) {
                     put("authPhone", "+91${user.phone}")
+                }
+                if (kyc != null) {
+                    put("kyc", kyc.toJson())
                 }
                 put("updatedAt", user.updatedAt)
             }

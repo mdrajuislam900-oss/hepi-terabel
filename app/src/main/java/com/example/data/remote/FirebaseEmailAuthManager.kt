@@ -3,6 +3,7 @@ package com.example.data.remote
 import android.content.Context
 import android.util.Patterns
 import com.example.HepiTerabelApplication
+import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.FirebaseTooManyRequestsException
 import com.google.firebase.auth.FirebaseAuth
@@ -154,10 +155,95 @@ class FirebaseEmailAuthManager {
             }
     }
 
+    /**
+     * Provisions a new Email/Password user inside a secondary named FirebaseApp
+     * so creating a Captain from the Distributor Panel never overwrites the
+     * primary FirebaseAuth session on the device.
+     */
+    fun provisionAccountInSecondaryApp(
+        context: Context,
+        rawName: String,
+        rawEmail: String,
+        rawPassword: String,
+        onResult: (EmailAuthResult) -> Unit
+    ) {
+        val name = rawName.trim()
+        val email = rawEmail.trim()
+        val password = rawPassword
+
+        if (name.length < 2) {
+            onResult(EmailAuthResult.Error("Please enter the captain's full name."))
+            return
+        }
+        if (!Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
+            onResult(EmailAuthResult.Error("Please enter a valid email address."))
+            return
+        }
+        if (password.length < 6) {
+            onResult(EmailAuthResult.Error("Login password must be at least 6 characters."))
+            return
+        }
+
+        val secondaryAuth = try {
+            val appContext = context.applicationContext
+            val primaryApp = HepiTerabelApplication.ensureFirebaseInitialized(appContext)
+                ?: FirebaseApp.getInstance()
+            val secondaryApp = FirebaseApp.getApps(appContext)
+                .firstOrNull { it.name == PROVISIONER_APP_NAME }
+                ?: FirebaseApp.initializeApp(appContext, primaryApp.options, PROVISIONER_APP_NAME)
+            FirebaseAuth.getInstance(secondaryApp)
+        } catch (e: Exception) {
+            onResult(
+                EmailAuthResult.Error(
+                    e.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Could not connect to Firebase Authentication. Please check google-services.json."
+                )
+            )
+            return
+        }
+
+        secondaryAuth.createUserWithEmailAndPassword(email, password)
+            .addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    val user = task.result?.user
+                    if (user != null) {
+                        val profileUpdate = UserProfileChangeRequest.Builder()
+                            .setDisplayName(name)
+                            .build()
+                        user.updateProfile(profileUpdate)
+                            .addOnCompleteListener {
+                                val resultUser = AuthenticatedEmailUser(
+                                    uid = user.uid,
+                                    email = user.email.orEmpty().ifBlank { email },
+                                    displayName = name
+                                )
+                                runCatching { secondaryAuth.signOut() }
+                                onResult(EmailAuthResult.Success(resultUser))
+                            }
+                    } else {
+                        runCatching { secondaryAuth.signOut() }
+                        onResult(EmailAuthResult.Error("Captain login created, but user details could not be loaded."))
+                    }
+                } else {
+                    val errorMsg = when (task.exception) {
+                        is FirebaseAuthUserCollisionException ->
+                            "An account with this email already exists. Please use a different email address."
+                        else -> mapAuthError(task.exception)
+                    }
+                    runCatching { secondaryAuth.signOut() }
+                    onResult(EmailAuthResult.Error(errorMsg))
+                }
+            }
+    }
+
     fun signOut() {
         runCatching {
             FirebaseAuth.getInstance().signOut()
         }
+    }
+
+    companion object {
+        private const val PROVISIONER_APP_NAME = "hepi_captain_provisioner"
     }
 
     private fun mapAuthError(exception: Throwable?): String {
