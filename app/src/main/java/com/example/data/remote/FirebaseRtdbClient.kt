@@ -1598,10 +1598,10 @@ class FirebaseRtdbClient(
         val distributorPassword = optFirstNonBlank(obj, "distributorPassword", "distributor_password")
         val docsObj = obj.optJSONObject("documents") ?: obj.optJSONObject("kycDocuments")
         val documents = DistributorApplicationDocuments(
-            aadhaarUrl = optDocUrl(docsObj, obj, "aadhaarUrl", "aadhaar_url", "aadhaar"),
-            panUrl = optDocUrl(docsObj, obj, "panUrl", "pan_url", "pan"),
-            voterUrl = optDocUrl(docsObj, obj, "voterUrl", "voter_url", "voter", "voterIdUrl"),
-            educationUrl = optDocUrl(docsObj, obj, "educationUrl", "education_url", "education")
+            aadhaarUrl = optDocUrl(docsObj, obj, "aadhaarUrl", "aadhaar_url", "aadhaar", "aadhaarPhoto", "aadhaarBase64"),
+            panUrl = optDocUrl(docsObj, obj, "panUrl", "pan_url", "pan", "panPhoto", "panBase64"),
+            voterUrl = optDocUrl(docsObj, obj, "voterUrl", "voter_url", "voter", "voterIdUrl", "voterId", "voterPhoto", "voterBase64"),
+            educationUrl = optDocUrl(docsObj, obj, "educationUrl", "education_url", "education", "educationPhoto", "educationBase64")
         )
         val createdAtMs = parseRtdbTimestampMillis(obj, "createdAt", "created_at", "submittedAt", "timestamp")
         val updatedAtMs = parseRtdbTimestampMillis(obj, "updatedAt", "updated_at")

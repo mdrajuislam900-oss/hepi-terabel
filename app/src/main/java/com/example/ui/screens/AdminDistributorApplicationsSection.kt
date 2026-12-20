@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,7 +66,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -73,9 +80,13 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.remote.DistributorApplication
 import com.example.data.remote.DistributorApplicationsState
 import com.example.ui.components.formatTimestamp
+import com.example.util.DecodedDocumentBytes
+import com.example.util.ImageBase64Util
 import com.example.ui.theme.BrandBlack
 import com.example.ui.theme.BrandMuted
 import com.example.ui.theme.BrandYellow
@@ -385,6 +396,7 @@ private fun DistributorApplicationCard(
     ) -> Unit
 ) {
     val context = LocalContext.current
+    var previewDocument by remember(application.id) { mutableStateOf<PreviewableKycDoc?>(null) }
     val (statusBg, statusFg) = when (application.status) {
         DistributorApplication.STATUS_APPROVED -> StatusGreenSoft to StatusGreen
         DistributorApplication.STATUS_REJECTED -> StatusRedSoft to StatusRed
@@ -613,32 +625,14 @@ private fun DistributorApplicationCard(
                                 pair.forEach { (label, url, key) ->
                                     Button(
                                         onClick = {
-                                            val cleanUrl = url.trim()
-                                            if (cleanUrl.startsWith("http://", ignoreCase = true) ||
-                                                cleanUrl.startsWith("https://", ignoreCase = true)
-                                            ) {
-                                                runCatching {
-                                                    val viewIntent = Intent(
-                                                        Intent.ACTION_VIEW,
-                                                        Uri.parse(cleanUrl)
-                                                    ).apply {
-                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                    }
-                                                    context.startActivity(viewIntent)
-                                                }.onFailure {
-                                                    Toast.makeText(
-                                                        context,
-                                                        "No app found to open $label",
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
+                                            openOrPreviewKycDocument(
+                                                context = context,
+                                                label = label,
+                                                rawDocument = url,
+                                                onPreviewImage = { preview ->
+                                                    previewDocument = preview
                                                 }
-                                            } else {
-                                                Toast.makeText(
-                                                    context,
-                                                    "Invalid document URL for $label",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            }
+                                            )
                                         },
                                         shape = RoundedCornerShape(10.dp),
                                         colors = ButtonDefaults.buttonColors(
@@ -998,6 +992,249 @@ private fun DistributorApplicationCard(
                             text = if (isRejected) "Rejected" else "Reject",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    previewDocument?.let { doc ->
+        KycDocumentPreviewDialog(
+            document = doc,
+            onOpenExternal = {
+                openDecodedDocumentExternally(context, doc.label, doc.decoded)
+            },
+            onDismiss = { previewDocument = null }
+        )
+    }
+}
+
+private data class PreviewableKycDoc(
+    val label: String,
+    val bitmap: ImageBitmap,
+    val decoded: DecodedDocumentBytes
+)
+
+private fun openOrPreviewKycDocument(
+    context: Context,
+    label: String,
+    rawDocument: String,
+    onPreviewImage: (PreviewableKycDoc) -> Unit
+) {
+    val cleanValue = rawDocument.trim()
+    if (cleanValue.startsWith("http://", ignoreCase = true) ||
+        cleanValue.startsWith("https://", ignoreCase = true)
+    ) {
+        runCatching {
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(cleanValue)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(viewIntent)
+        }.onFailure {
+            Toast.makeText(
+                context,
+                "No app found to open $label",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        return
+    }
+
+    val decoded = ImageBase64Util.decodeDataUrlOrBase64(cleanValue)
+    if (decoded == null) {
+        Toast.makeText(
+            context,
+            "Invalid document URL or Base64 data for $label",
+            Toast.LENGTH_SHORT
+        ).show()
+        return
+    }
+
+    if (decoded.isImage) {
+        val bitmap = ImageBase64Util.decodeBase64ToImageBitmap(cleanValue)
+        if (bitmap != null) {
+            onPreviewImage(PreviewableKycDoc(label = label, bitmap = bitmap, decoded = decoded))
+            return
+        }
+    }
+
+    // Fallback for PDFs or images that couldn't be decoded inline: write temp file and open via FileProvider
+    openDecodedDocumentExternally(context, label, decoded)
+}
+
+private fun openDecodedDocumentExternally(
+    context: Context,
+    label: String,
+    decoded: DecodedDocumentBytes
+) {
+    val uri = ImageBase64Util.writeDocumentToCacheUri(context, label, decoded)
+    if (uri == null) {
+        Toast.makeText(
+            context,
+            "Could not prepare $label for viewing",
+            Toast.LENGTH_SHORT
+        ).show()
+        return
+    }
+    runCatching {
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, decoded.mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(viewIntent)
+    }.onFailure {
+        Toast.makeText(
+            context,
+            "No viewer app found for $label (${decoded.mimeType})",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+}
+
+@Composable
+private fun KycDocumentPreviewDialog(
+    document: PreviewableKycDoc,
+    onOpenExternal: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var scale by remember { mutableStateOf(1f) }
+    var offsetX by remember { mutableStateOf(0f) }
+    var offsetY by remember { mutableStateOf(0f) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = BrandBlack,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .border(1.5.dp, BrandYellow, RoundedCornerShape(22.dp))
+                .testTag("kyc_document_preview_dialog")
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Badge,
+                        contentDescription = null,
+                        tint = BrandYellow,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = document.label,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = BrandYellow,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("kyc_preview_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close preview",
+                            tint = Color.White
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(380.dp)
+                        .background(Color.Black)
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                                scale = nextScale
+                                if (nextScale > 1f) {
+                                    offsetX += pan.x
+                                    offsetY += pan.y
+                                } else {
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = document.bitmap,
+                        contentDescription = document.label,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(8.dp)
+                            .graphicsLayer(
+                                scaleX = scale,
+                                scaleY = scale,
+                                translationX = offsetX,
+                                translationY = offsetY
+                            )
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            scale = 1f
+                            offsetX = 0f
+                            offsetY = 0f
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, BrandYellow.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        Text(
+                            text = "Reset Zoom",
+                            color = BrandYellow,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                    Button(
+                        onClick = onOpenExternal,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BrandYellow,
+                            contentColor = BrandBlack
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("kyc_preview_open_external_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Open App",
+                            fontWeight = FontWeight.ExtraBold,
                             maxLines = 1
                         )
                     }
