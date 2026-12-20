@@ -61,3 +61,24 @@ jobs:
         with:
           name: hepi-terabel-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Prepare renamed APK for release
+        run: cp app/build/outputs/apk/debug/app-debug.apk hepi-terabel-latest.apk
+
+      - name: Create or Update Latest GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RELEASE_NOTES="Automated APK build from main (${GITHUB_SHA::7})."
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest hepi-terabel-latest.apk --clobber
+            gh release edit latest \
+              --title "Hepi Terabel Latest" \
+              --notes "$RELEASE_NOTES" \
+              --latest
+          else
+            gh release create latest hepi-terabel-latest.apk \
+              --title "Hepi Terabel Latest" \
+              --notes "$RELEASE_NOTES" \
+              --latest
+          fi
