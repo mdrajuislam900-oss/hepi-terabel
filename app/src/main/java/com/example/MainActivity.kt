@@ -1,14 +1,19 @@
 package com.example
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -51,7 +56,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -81,9 +88,11 @@ import com.example.ui.theme.BrandBlack
 import com.example.ui.theme.BrandMuted
 import com.example.ui.theme.BrandYellow
 import com.example.ui.theme.HepiTerabelTheme
+import com.example.data.local.RideEntity
+import com.example.data.model.RideStatus
+import com.example.ui.components.RideQuickChatSheet
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfacePage
-import com.example.util.openPhoneDialer
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -176,7 +185,69 @@ private val ADMIN_NAV_DESTINATIONS = listOf(
 private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val activeRideMessages by viewModel.activeRideMessages.collectAsStateWithLifecycle()
+    val isChatSheetOpen by viewModel.isChatSheetOpen.collectAsStateWithLifecycle()
+    val unreadChatCount by viewModel.unreadChatCount.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    var pendingCallIntent by remember { mutableStateOf<android.content.Intent?>(null) }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val intentToLaunch = pendingCallIntent
+        pendingCallIntent = null
+        if (granted && intentToLaunch != null) {
+            context.startActivity(intentToLaunch)
+        } else if (!granted) {
+            viewModel.notifyMessage("Microphone permission is required for In-App Voice Calls.")
+        }
+    }
+
+    val startMaskedVoiceCall: (RideEntity, UserRole, String, String) -> Unit = { ride, myRole, myUid, myName ->
+        val partnerLabel = if (myRole == UserRole.CAPTAIN) {
+            ride.riderName.substringBefore(" ").ifBlank { "Rider" }
+        } else {
+            "Captain ${(ride.captainName ?: "").substringBefore(" ")}".trim()
+        }
+        val safeUserId = InAppVoiceCallActivity.buildMaskedUserId(
+            role = myRole,
+            firebaseUid = myUid,
+            fallbackSeed = "${ride.id}_${myRole.name}"
+        )
+        val safeUserName = InAppVoiceCallActivity.buildMaskedDisplayName(
+            role = myRole,
+            fullName = myName
+        )
+        val intent = InAppVoiceCallActivity.createIntent(
+            context = context,
+            rideId = ride.id,
+            userId = safeUserId,
+            userName = safeUserName,
+            partnerLabel = partnerLabel
+        )
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasMic) {
+            context.startActivity(intent)
+        } else {
+            pendingCallIntent = intent
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val activeMatchedRideForChat = uiState.activeRide?.takeIf {
+        it.rideStatus() == RideStatus.ACCEPTED || it.rideStatus() == RideStatus.IN_PROGRESS
+    }
+    LaunchedEffect(activeMatchedRideForChat?.id, uiState.currentUser?.role) {
+        val role = uiState.currentUser?.userRole()
+        if (role == UserRole.RIDER || role == UserRole.CAPTAIN) {
+            viewModel.syncChatForActiveRide(activeMatchedRideForChat?.id, role)
+        } else {
+            viewModel.syncChatForActiveRide(null, null)
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.messages.collect { message ->
@@ -512,7 +583,13 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                             onMatchDemoCaptain = viewModel::matchDemoCaptainNow,
                             onCancelRide = viewModel::cancelRide,
                             onCompleteRide = { id, fare -> viewModel.completeRide(id, fare, isCaptain = false) },
-                            onCallCaptain = { _, phone -> openPhoneDialer(context, phone) },
+                            unreadChatCount = unreadChatCount,
+                            onInAppCallCaptain = { ride ->
+                                startMaskedVoiceCall(ride, UserRole.RIDER, currentUser.uid, currentUser.name)
+                            },
+                            onOpenChatWithCaptain = { ride ->
+                                viewModel.openRideChat(ride.id, UserRole.RIDER)
+                            },
                             onLogoSecretTap = viewModel::openDistributorLogin
                         )
                     } else {
@@ -554,7 +631,13 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                                 onCancelRide = viewModel::cancelRide,
                                 onVerifyRidePayment = viewModel::verifyRidePayment,
                                 onCreateDemoRequest = viewModel::simulateIncomingRequest,
-                                onCallRider = { _, phone -> openPhoneDialer(context, phone) },
+                                unreadChatCount = unreadChatCount,
+                                onInAppCallRider = { ride ->
+                                    startMaskedVoiceCall(ride, UserRole.CAPTAIN, currentUser.uid, currentUser.name)
+                                },
+                                onOpenChatWithRider = { ride ->
+                                    viewModel.openRideChat(ride.id, UserRole.CAPTAIN)
+                                },
                                 onLogoSecretTap = viewModel::openDistributorLogin
                             )
                         }
@@ -591,5 +674,25 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                 }
             }
         }
+    }
+
+    if (isChatSheetOpen && activeMatchedRideForChat != null &&
+        (currentUser.userRole() == UserRole.RIDER || currentUser.userRole() == UserRole.CAPTAIN)
+    ) {
+        val myRole = currentUser.userRole()
+        val partnerName = if (myRole == UserRole.CAPTAIN) {
+            activeMatchedRideForChat.riderName.ifBlank { "Rider" }
+        } else {
+            activeMatchedRideForChat.captainName?.ifBlank { null } ?: "Captain"
+        }
+        RideQuickChatSheet(
+            partnerDisplayName = partnerName,
+            isCaptainSender = myRole == UserRole.CAPTAIN,
+            messages = activeRideMessages,
+            onSendMessage = { text ->
+                viewModel.sendRideChatMessage(activeMatchedRideForChat.id, myRole, text)
+            },
+            onDismiss = { viewModel.closeRideChat(myRole) }
+        )
     }
 }

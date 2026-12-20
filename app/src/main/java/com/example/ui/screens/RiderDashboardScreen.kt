@@ -41,7 +41,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
-import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Directions
@@ -157,7 +156,9 @@ fun RiderDashboardScreen(
     onMatchDemoCaptain: (String) -> Unit,
     onCancelRide: (String) -> Unit,
     onCompleteRide: (String, Int) -> Unit,
-    onCallCaptain: (String, String) -> Unit,
+    unreadChatCount: Int = 0,
+    onInAppCallCaptain: (RideEntity) -> Unit,
+    onOpenChatWithCaptain: (RideEntity) -> Unit,
     onLogoSecretTap: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -402,12 +403,9 @@ fun RiderDashboardScreen(
                             adminUpiId = adminUpiId,
                             merchantName = merchantName,
                             onSubmitUtr = { utr -> onSubmitUtr(ride.id, utr) },
-                            onCallCaptain = {
-                                onCallCaptain(
-                                    ride.captainName ?: "Captain",
-                                    ride.captainPhone.orEmpty()
-                                )
-                            },
+                            unreadChatCount = unreadChatCount,
+                            onInAppCall = { onInAppCallCaptain(ride) },
+                            onOpenChat = { onOpenChatWithCaptain(ride) },
                             onCancel = { showCancelConfirm = true },
                             onComplete = { onCompleteRide(ride.id, ride.fareAmount) }
                         )
@@ -1287,7 +1285,9 @@ private fun ConfirmedRideCard(
     adminUpiId: String,
     merchantName: String,
     onSubmitUtr: (String) -> String?,
-    onCallCaptain: () -> Unit,
+    unreadChatCount: Int,
+    onInAppCall: () -> Unit,
+    onOpenChat: () -> Unit,
     onCancel: () -> Unit,
     onComplete: () -> Unit
 ) {
@@ -1380,22 +1380,16 @@ private fun ConfirmedRideCard(
                             }
                         }
                     }
-
-                    IconButton(
-                        onClick = onCallCaptain,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(StatusGreenSoft)
-                            .testTag("call_captain_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Call,
-                            contentDescription = "Call Captain",
-                            tint = StatusGreen,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
                 }
+
+                // Number-Masked In-App Voice Call & Quick Chat Buttons
+                com.example.ui.components.MaskedCallAndChatRow(
+                    callTestTag = "call_captain_button",
+                    chatTestTag = "chat_captain_button",
+                    unreadCount = unreadChatCount,
+                    onInAppCall = onInAppCall,
+                    onOpenChat = onOpenChat
+                )
 
                 // Prominent 4-digit Ride Start OTP Card
                 if (!isInProgress) {

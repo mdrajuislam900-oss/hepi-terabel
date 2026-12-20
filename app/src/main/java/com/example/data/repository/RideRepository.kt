@@ -22,6 +22,7 @@ import com.example.data.model.DEMO_CAPTAINS
 import com.example.data.model.FareRate
 import com.example.data.model.Landmark
 import com.example.data.model.PaymentMethod
+import com.example.data.model.RideChatMessage
 import com.example.data.model.RideStatus
 import com.example.data.model.UserRole
 import com.example.data.model.VehicleType
@@ -198,6 +199,10 @@ interface RideRepository {
     ): ReportEntity
     suspend fun markReportResolved(reportId: String, resolutionNote: String)
     suspend fun forwardReportToAdmin(reportId: String, distributorId: String)
+
+    // In-App Masked Quick Chat (rides/{rideId}/messages)
+    suspend fun fetchRideMessages(rideId: String): List<RideChatMessage>?
+    suspend fun sendRideMessage(rideId: String, senderRole: String, text: String): RideChatMessage
 }
 
 class LocalRoomRideRepository(
@@ -1757,6 +1762,35 @@ class LocalRoomRideRepository(
         syncScope.launch {
             handleWriteResult(rtdbClient.putReport(updated))
         }
+    }
+
+    override suspend fun fetchRideMessages(rideId: String): List<RideChatMessage>? {
+        if (rideId.isBlank()) return emptyList()
+        return when (val result = rtdbClient.fetchRideMessages(rideId)) {
+            is FetchResult.Success -> result.data
+            else -> null
+        }
+    }
+
+    override suspend fun sendRideMessage(
+        rideId: String,
+        senderRole: String,
+        text: String
+    ): RideChatMessage {
+        val cleanText = text.trim().take(200)
+        val normalizedRole = if (senderRole.equals("captain", ignoreCase = true)) "captain" else "rider"
+        val now = System.currentTimeMillis()
+        val msg = RideChatMessage(
+            id = "msg_${now}_${UUID.randomUUID().toString().take(6)}",
+            rideId = rideId,
+            senderRole = normalizedRole,
+            text = cleanText,
+            timestamp = now
+        )
+        syncScope.launch {
+            handleWriteResult(rtdbClient.putRideMessage(rideId, msg))
+        }
+        return msg
     }
 
     companion object {

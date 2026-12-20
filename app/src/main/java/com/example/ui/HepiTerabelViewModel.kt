@@ -23,6 +23,7 @@ import com.example.data.model.DEFAULT_MERCHANT_NAME
 import com.example.data.model.FareRate
 import com.example.data.model.Landmark
 import com.example.data.model.PaymentMethod
+import com.example.data.model.RideChatMessage
 import com.example.data.model.RideCommissionBreakdown
 import com.example.data.model.RideStatus
 import com.example.data.model.UserRole
@@ -389,6 +390,16 @@ class HepiTerabelViewModel(
     private val _isSearchingPlaces = MutableStateFlow(false)
     private val _isFetchingGps = MutableStateFlow(false)
     private var placeSearchJob: Job? = null
+
+    private val _activeRideMessages = MutableStateFlow<List<RideChatMessage>>(emptyList())
+    val activeRideMessages: StateFlow<List<RideChatMessage>> = _activeRideMessages
+    private val _isChatSheetOpen = MutableStateFlow(false)
+    val isChatSheetOpen: StateFlow<Boolean> = _isChatSheetOpen
+    private val _unreadChatCount = MutableStateFlow(0)
+    val unreadChatCount: StateFlow<Int> = _unreadChatCount
+    private val _seenPartnerMessageIds = mutableSetOf<String>()
+    private var trackedChatRideId: String? = null
+    private var chatPollingJob: Job? = null
 
     private val _activeDistributorId = MutableStateFlow(repository.getActiveDistributorId())
     private val _isDistributorLoginOpen = MutableStateFlow(false)
@@ -1370,6 +1381,102 @@ class HepiTerabelViewModel(
         }
     }
 
+    // --- In-App Masked Quick Chat (rides/{rideId}/messages) ---
+    fun syncChatForActiveRide(rideId: String?, currentRole: UserRole?) {
+        if (rideId.isNullOrBlank() || currentRole == null || _isLoggedOut.value) {
+            stopRideChatPolling()
+            return
+        }
+        if (trackedChatRideId == rideId && chatPollingJob?.isActive == true) return
+        trackedChatRideId = rideId
+        _activeRideMessages.value = emptyList()
+        _seenPartnerMessageIds.clear()
+        _unreadChatCount.value = 0
+        chatPollingJob?.cancel()
+        val myRole = if (currentRole == UserRole.CAPTAIN) "captain" else "rider"
+        chatPollingJob = viewModelScope.launch {
+            while (trackedChatRideId == rideId && !_isLoggedOut.value) {
+                val fetched = repository.fetchRideMessages(rideId)
+                if (fetched != null && trackedChatRideId == rideId) {
+                    mergeRideMessages(fetched, myRole)
+                }
+                delay(1800L)
+            }
+        }
+    }
+
+    private fun mergeRideMessages(remote: List<RideChatMessage>, myRole: String) {
+        val current = _activeRideMessages.value
+        val byId = LinkedHashMap<String, RideChatMessage>()
+        remote.forEach { byId[it.id] = it }
+        // Keep optimistic local sends briefly until reflected in RTDB
+        val now = System.currentTimeMillis()
+        current.forEach { msg ->
+            if (!byId.containsKey(msg.id) && (now - msg.timestamp) < 10_000L) {
+                byId[msg.id] = msg
+            }
+        }
+        val merged = byId.values.sortedBy { it.timestamp }
+        _activeRideMessages.value = merged
+        val partnerMsgs = merged.filter { !it.senderRole.equals(myRole, ignoreCase = true) }
+        if (_isChatSheetOpen.value) {
+            partnerMsgs.forEach { _seenPartnerMessageIds.add(it.id) }
+            _unreadChatCount.value = 0
+        } else {
+            _unreadChatCount.value = partnerMsgs.count { it.id !in _seenPartnerMessageIds }
+        }
+    }
+
+    fun openRideChat(rideId: String, currentRole: UserRole) {
+        syncChatForActiveRide(rideId, currentRole)
+        _isChatSheetOpen.value = true
+        val myRole = if (currentRole == UserRole.CAPTAIN) "captain" else "rider"
+        _activeRideMessages.value
+            .filter { !it.senderRole.equals(myRole, ignoreCase = true) }
+            .forEach { _seenPartnerMessageIds.add(it.id) }
+        _unreadChatCount.value = 0
+        viewModelScope.launch {
+            val fetched = repository.fetchRideMessages(rideId)
+            if (fetched != null && trackedChatRideId == rideId) {
+                mergeRideMessages(fetched, myRole)
+            }
+        }
+    }
+
+    fun closeRideChat(currentRole: UserRole?) {
+        _isChatSheetOpen.value = false
+        if (currentRole != null) {
+            val myRole = if (currentRole == UserRole.CAPTAIN) "captain" else "rider"
+            _activeRideMessages.value
+                .filter { !it.senderRole.equals(myRole, ignoreCase = true) }
+                .forEach { _seenPartnerMessageIds.add(it.id) }
+        }
+        _unreadChatCount.value = 0
+    }
+
+    fun sendRideChatMessage(rideId: String, currentRole: UserRole, rawText: String) {
+        val clean = rawText.trim().take(200)
+        if (clean.isEmpty() || rideId.isBlank()) return
+        val senderRole = if (currentRole == UserRole.CAPTAIN) "captain" else "rider"
+        viewModelScope.launch {
+            val msg = repository.sendRideMessage(rideId, senderRole, clean)
+            if (trackedChatRideId == rideId) {
+                val updated = (_activeRideMessages.value + msg).distinctBy { it.id }.sortedBy { it.timestamp }
+                _activeRideMessages.value = updated
+            }
+        }
+    }
+
+    private fun stopRideChatPolling() {
+        chatPollingJob?.cancel()
+        chatPollingJob = null
+        trackedChatRideId = null
+        _isChatSheetOpen.value = false
+        _activeRideMessages.value = emptyList()
+        _seenPartnerMessageIds.clear()
+        _unreadChatCount.value = 0
+    }
+
     fun updateActiveRideLiveLocation(rideId: String, isCaptain: Boolean, lat: Double, lng: Double) {
         val user = _currentUser.value ?: return
         viewModelScope.launch {
@@ -1391,8 +1498,9 @@ class HepiTerabelViewModel(
         val phoneToClear = _currentUser.value?.phone ?: _sessionPhone.value
         // 1. Flip explicit guard immediately so no background observer or sync can re-login
         _isLoggedOut.value = true
-        // 2. Detach active observers, OTP timers & background search jobs
+        // 2. Detach active observers, OTP timers, chat polling & background search jobs
         clearOtpSession()
+        stopRideChatPolling()
         phoneAuthManager.signOut()
         userObserverJob?.cancel()
         userObserverJob = null

@@ -263,3 +263,25 @@ data class CaptainWalletBreakdown(
         get() = if (rawAvailableBalance < 0.0) roundToTwoDecimals(-rawAvailableBalance) else 0.0
 }
 
+data class RideChatMessage(
+    val id: String,
+    val rideId: String,
+    val senderRole: String, // "rider" | "captain"
+    val text: String,
+    val timestamp: Long
+) {
+    val isFromCaptain: Boolean
+        get() = senderRole.equals("captain", ignoreCase = true)
+}
+
+val CAPTAIN_QUICK_CHAT_REPLIES: List<String> = listOf(
+    "Ami chole esechi",
+    "2 minute wait korun",
+    "Kothay achen?"
+)
+
+val RIDER_QUICK_CHAT_REPLIES: List<String> = listOf(
+    "Aschi, 1 min",
+    "Main road-e achi",
+    "Ektu age ese daraan"
+)

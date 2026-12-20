@@ -15,6 +15,7 @@ import com.example.data.model.DEFAULT_COMMISSION_PERCENT
 import com.example.data.model.DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT
 import com.example.data.model.DEFAULT_MERCHANT_NAME
 import com.example.data.model.PaymentMethod
+import com.example.data.model.RideChatMessage
 import com.example.data.model.RideStatus
 import com.example.data.model.UserRole
 import com.example.data.model.VehicleType
@@ -378,6 +379,56 @@ class FirebaseRtdbClient(
 
     suspend fun putReport(report: ReportEntity): FetchResult<Unit> =
         putJson("reports/${report.id}", report.toJson())
+
+    suspend fun fetchRideMessages(rideId: String): FetchResult<List<RideChatMessage>> =
+        withContext(Dispatchers.IO) {
+            try {
+                when (val result = getJson("rides/$rideId/messages")) {
+                    is FetchResult.Success -> FetchResult.Success(parseRideMessages(rideId, result.data))
+                    is FetchResult.PermissionDenied -> result
+                    is FetchResult.Failure -> result
+                }
+            } catch (e: IOException) {
+                FetchResult.Failure(e.message ?: "Network error")
+            } catch (e: Exception) {
+                FetchResult.Failure(e.message ?: "Message sync error")
+            }
+        }
+
+    suspend fun putRideMessage(rideId: String, message: RideChatMessage): FetchResult<Unit> =
+        putJson(
+            "rides/$rideId/messages/${message.id}",
+            JSONObject().apply {
+                put("senderRole", message.senderRole.lowercase(Locale.US))
+                put("text", message.text)
+                put("timestamp", message.timestamp)
+            }
+        )
+
+    private fun parseRideMessages(rideId: String, obj: JSONObject?): List<RideChatMessage> {
+        if (obj == null) return emptyList()
+        val list = mutableListOf<RideChatMessage>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val item = obj.optJSONObject(key) ?: continue
+            val text = item.optString("text", "").trim()
+            if (text.isEmpty()) continue
+            val role = item.optString("senderRole", "rider").lowercase(Locale.US).let {
+                if (it == "captain") "captain" else "rider"
+            }
+            list.add(
+                RideChatMessage(
+                    id = key,
+                    rideId = rideId,
+                    senderRole = role,
+                    text = text,
+                    timestamp = item.optLong("timestamp", System.currentTimeMillis())
+                )
+            )
+        }
+        return list.sortedBy { it.timestamp }
+    }
 
     suspend fun patchDistributorStatus(
         id: String,

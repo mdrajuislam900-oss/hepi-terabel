@@ -24,7 +24,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CurrencyRupee
@@ -140,7 +139,9 @@ fun CaptainDashboardScreen(
     onCancelRide: (String) -> Unit,
     onVerifyRidePayment: (String) -> Unit = {},
     onCreateDemoRequest: () -> Unit,
-    onCallRider: (String, String) -> Unit,
+    unreadChatCount: Int = 0,
+    onInAppCallRider: (RideEntity) -> Unit,
+    onOpenChatWithRider: (RideEntity) -> Unit,
     onLogoSecretTap: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -402,9 +403,9 @@ fun CaptainDashboardScreen(
                         },
                         onCancelRide = { cancelTargetId = captainActiveRide.id },
                         onVerifyPayment = { onVerifyRidePayment(captainActiveRide.id) },
-                        onCallRider = {
-                            onCallRider(captainActiveRide.riderName, captainActiveRide.riderPhone)
-                        }
+                        unreadChatCount = unreadChatCount,
+                        onInAppCall = { onInAppCallRider(captainActiveRide) },
+                        onOpenChat = { onOpenChatWithRider(captainActiveRide) }
                     )
                 }
 
@@ -809,7 +810,9 @@ private fun CaptainActiveRideCard(
     onCompleteRide: () -> Unit,
     onCancelRide: () -> Unit,
     onVerifyPayment: () -> Unit,
-    onCallRider: () -> Unit
+    unreadChatCount: Int,
+    onInAppCall: () -> Unit,
+    onOpenChat: () -> Unit
 ) {
     val isInProgress = ride.rideStatus() == RideStatus.IN_PROGRESS
 
@@ -867,29 +870,21 @@ private fun CaptainActiveRideCard(
                             append(ride.vehicle().displayName)
                             append(" · ")
                             append(String.format(Locale.US, "%.1f km", ride.distanceKm))
-                            if (ride.riderPhone.isNotBlank()) {
-                                append(" · ")
-                                append(ride.riderPhone)
-                            }
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = BrandMuted
                     )
                 }
-                IconButton(
-                    onClick = onCallRider,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(StatusGreenSoft)
-                        .testTag("captain_call_rider_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Call,
-                        contentDescription = "Call ${ride.riderName}",
-                        tint = StatusGreen
-                    )
-                }
             }
+
+            // Number-Masked In-App Voice Call & Quick Chat Buttons
+            com.example.ui.components.MaskedCallAndChatRow(
+                callTestTag = "captain_call_rider_button",
+                chatTestTag = "captain_chat_rider_button",
+                unreadCount = unreadChatCount,
+                onInAppCall = onInAppCall,
+                onOpenChat = onOpenChat
+            )
 
             RouteTimelineSummary(
                 pickup = ride.pickupName,
