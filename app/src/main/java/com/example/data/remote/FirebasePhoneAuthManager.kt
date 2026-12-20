@@ -188,6 +188,18 @@ class FirebasePhoneAuthManager {
     }
 
     private fun mapSendErrorMessage(exception: Throwable?): String {
+        val rawMessage = exception?.message.orEmpty()
+        if (rawMessage.contains("17006") ||
+            rawMessage.contains("region enabled", ignoreCase = true) ||
+            rawMessage.contains("SMS unable to be sent", ignoreCase = true)
+        ) {
+            return "SMS to India (+91) is blocked in Firebase Console. Go to Authentication → Settings → SMS region policy and enable India."
+        }
+        if (rawMessage.contains("INVALID_CERT_HASH", ignoreCase = true) ||
+            rawMessage.contains("certificate hash", ignoreCase = true)
+        ) {
+            return "This APK's SHA-1/SHA-256 certificate is not registered in Firebase Console. Add the matching fingerprints for com.aistudio.hepiterabel.qrxvkt and re-download google-services.json."
+        }
         if (exception is FirebaseTooManyRequestsException) {
             return "Too many OTP requests for this number. Please wait a while and try again."
         }
@@ -206,11 +218,11 @@ class FirebasePhoneAuthManager {
                 "ERROR_TOO_MANY_REQUESTS" ->
                     "Too many OTP attempts. Please wait a few minutes and try again."
                 "ERROR_OPERATION_NOT_ALLOWED" ->
-                    "Phone Sign-In is disabled in Firebase Console. Enable Authentication → Sign-in method → Phone."
+                    "Phone Sign-In or India (+91) SMS region is disabled in Firebase Console. Check Authentication → Sign-in method & Settings → SMS region policy."
                 "ERROR_APP_NOT_AUTHORIZED" ->
-                    "This app build is not authorized for Phone Auth yet. Add SHA-1/SHA-256 in Firebase Console."
+                    "This app build is not authorized for Phone Auth yet. Add SHA-1/SHA-256 in Firebase Console and re-download google-services.json."
                 "ERROR_CAPTCHA_CHECK_FAILED" ->
-                    "Security verification failed for Hepi Terabel. Please try again."
+                    "Security verification failed for Hepi Terabel. Ensure SHA-1/SHA-256 match in Firebase Console and try again."
                 "ERROR_SESSION_EXPIRED" ->
                     "Verification session expired. Please request a new OTP."
                 else -> exception.localizedMessage?.takeIf { it.isNotBlank() }
