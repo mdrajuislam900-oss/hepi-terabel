@@ -189,6 +189,16 @@ class FirebasePhoneAuthManager {
 
     private fun mapSendErrorMessage(exception: Throwable?): String {
         val rawMessage = exception?.message.orEmpty()
+        if (rawMessage.contains("17499") ||
+            rawMessage.contains("BILLING_NOT_ENABLED", ignoreCase = true)
+        ) {
+            return "Real SMS OTP requires the Blaze billing plan in Firebase Console (or add a test phone number under Authentication → Sign-in method → Phone for free testing)."
+        }
+        if (rawMessage.contains("web operation was canceled", ignoreCase = true) ||
+            rawMessage.contains("web operation was cancelled", ignoreCase = true)
+        ) {
+            return "Security verification was canceled before completing. Tap Send OTP and finish the verification screen to continue."
+        }
         if (rawMessage.contains("17006") ||
             rawMessage.contains("region enabled", ignoreCase = true) ||
             rawMessage.contains("SMS unable to be sent", ignoreCase = true)
