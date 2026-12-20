@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "897156438675",
+    "firebase_url": "https://hepi-terabel-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "project_id": "hepi-terabel",
+    "storage_bucket": "hepi-terabel.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:897156438675:android:cbb6151ca6872c9c344b66",
+        "android_client_info": {
+          "package_name": "com.aistudio.hepiterabel.qrxvkt"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAT8v2FzbPJ-c2kNNpHxNnmRcSBLZy-_7M"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
