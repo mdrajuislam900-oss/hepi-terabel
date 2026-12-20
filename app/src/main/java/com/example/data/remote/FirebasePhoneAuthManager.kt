@@ -44,10 +44,7 @@ class FirebasePhoneAuthManager {
 
     private fun ensureFirebaseAuth(activity: Activity): FirebaseAuth {
         val firebaseApp = HepiTerabelApplication.ensureFirebaseInitialized(activity)
-        val appId = firebaseApp.options.applicationId
-        if (appId.isBlank()) {
-            throw IllegalStateException("FirebaseApp initialized with an empty applicationId.")
-        }
+            ?: return FirebaseAuth.getInstance()
         return FirebaseAuth.getInstance(firebaseApp)
     }
 
