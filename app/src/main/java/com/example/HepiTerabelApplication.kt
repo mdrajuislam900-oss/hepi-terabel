@@ -9,7 +9,7 @@ class HepiTerabelApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        ensureFirebaseInitialized(this)
+        runCatching { ensureFirebaseInitialized(this) }
     }
 
     companion object {
@@ -17,37 +17,43 @@ class HepiTerabelApplication : Application() {
         var lastInitError: Throwable? = null
             private set
 
-        fun ensureFirebaseInitialized(context: Context): FirebaseApp? {
+        /**
+         * Returns the initialized default FirebaseApp, building FirebaseOptions directly
+         * from generated com.example.R.string.* resources (google-services.json) if needed.
+         * Avoids runtime getIdentifier() lookups that can fail when namespace != applicationId.
+         */
+        fun ensureFirebaseInitialized(context: Context): FirebaseApp {
             val appContext = context.applicationContext ?: context
-            val existing = FirebaseApp.getApps(appContext).firstOrNull()
-            if (existing != null) {
-                lastInitError = null
-                return existing
+            runCatching { FirebaseApp.getInstance() }.getOrNull()?.let { existing ->
+                if (existing.options.applicationId.isNotBlank()) {
+                    lastInitError = null
+                    return existing
+                }
+            }
+            FirebaseApp.getApps(appContext).firstOrNull()?.let { existing ->
+                if (existing.options.applicationId.isNotBlank()) {
+                    lastInitError = null
+                    return existing
+                }
             }
 
             return try {
-                val options = FirebaseOptions.fromResource(appContext)
-                val app = if (options != null) {
-                    FirebaseApp.initializeApp(appContext, options)
-                } else {
-                    FirebaseApp.initializeApp(appContext)
-                }
+                val options = FirebaseOptions.Builder()
+                    .setApplicationId(appContext.getString(R.string.google_app_id).trim())
+                    .setApiKey(appContext.getString(R.string.google_api_key).trim())
+                    .setDatabaseUrl(appContext.getString(R.string.firebase_database_url).trim())
+                    .setGcmSenderId(appContext.getString(R.string.gcm_defaultSenderId).trim())
+                    .setProjectId(appContext.getString(R.string.project_id).trim())
+                    .setStorageBucket(appContext.getString(R.string.google_storage_bucket).trim())
+                    .build()
+
+                val app = FirebaseApp.initializeApp(appContext, options)
                 lastInitError = null
                 app
             } catch (t: Throwable) {
                 lastInitError = t
-                null
+                throw t
             }
-        }
-
-        fun hasGoogleAppIdResource(context: Context): Boolean {
-            val appContext = context.applicationContext ?: context
-            val resId = appContext.resources.getIdentifier(
-                "google_app_id",
-                "string",
-                appContext.packageName
-            )
-            return resId != 0 && appContext.getString(resId).isNotBlank()
         }
     }
 }

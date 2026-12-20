@@ -44,25 +44,10 @@ class FirebasePhoneAuthManager {
 
     private fun ensureFirebaseAuth(activity: Activity): FirebaseAuth {
         val firebaseApp = HepiTerabelApplication.ensureFirebaseInitialized(activity)
-            ?: run {
-                val underlying = HepiTerabelApplication.lastInitError
-                if (underlying != null) {
-                    throw IllegalStateException(
-                        "Firebase init failed: ${underlying.localizedMessage ?: underlying.javaClass.simpleName}",
-                        underlying
-                    )
-                }
-                if (!HepiTerabelApplication.hasGoogleAppIdResource(activity)) {
-                    throw IllegalStateException(
-                        "Firebase config (google_app_id) is missing from this APK build. " +
-                            "Verify app/google-services.json (exact filename, no spaces) matches " +
-                            "package_name com.aistudio.hepiterabel.qrxvkt and rebuild the APK."
-                    )
-                }
-                throw IllegalStateException(
-                    "Default FirebaseApp could not be initialized even though google_app_id is present."
-                )
-            }
+        val appId = firebaseApp.options.applicationId
+        if (appId.isBlank()) {
+            throw IllegalStateException("FirebaseApp initialized with an empty applicationId.")
+        }
         return FirebaseAuth.getInstance(firebaseApp)
     }
 

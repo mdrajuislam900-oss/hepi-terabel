@@ -108,7 +108,7 @@ class MainActivity : ComponentActivity() {
             )
         )
 
-        HepiTerabelApplication.ensureFirebaseInitialized(this)
+        runCatching { HepiTerabelApplication.ensureFirebaseInitialized(this) }
 
         val db = AppDatabase.getInstance(applicationContext)
         val repository = LocalRoomRideRepository(applicationContext, db.hepiTerabelDao())
