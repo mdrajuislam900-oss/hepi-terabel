@@ -1,7 +1,7 @@
 package com.example.data.remote
 
 import android.app.Activity
-import com.google.firebase.FirebaseApp
+import com.example.HepiTerabelApplication
 import com.google.firebase.FirebaseException
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.FirebaseTooManyRequestsException
@@ -43,11 +43,13 @@ sealed class PhoneOtpVerifyResult {
 class FirebasePhoneAuthManager {
 
     private fun ensureFirebaseAuth(activity: Activity): FirebaseAuth {
-        val appContext = activity.applicationContext
-        if (FirebaseApp.getApps(appContext).isEmpty()) {
-            FirebaseApp.initializeApp(appContext)
-        }
-        return FirebaseAuth.getInstance()
+        val firebaseApp = HepiTerabelApplication.ensureFirebaseInitialized(activity)
+            ?: throw IllegalStateException(
+                "Firebase config (google_app_id) is missing from this APK build. " +
+                    "Verify app/google-services.json (exact filename, no spaces) matches " +
+                    "package_name com.aistudio.hepiterabel.qrxvkt and rebuild the APK."
+            )
+        return FirebaseAuth.getInstance(firebaseApp)
     }
 
     fun sendOtp(
