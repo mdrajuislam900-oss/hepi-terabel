@@ -51,6 +51,8 @@ jobs:
       - name: Build Debug APK
         run: >
           ./gradlew assembleDebug
+          -PversionCode=${{ github.run_number }}
+          -PversionName=1.0.${{ github.run_number }}
           -Pandroid.injected.signing.store.file=${{ github.workspace }}/debug.keystore
           -Pandroid.injected.signing.store.password=android
           -Pandroid.injected.signing.key.alias=androiddebugkey
@@ -69,16 +71,52 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          RELEASE_NOTES="Automated APK build from main (${GITHUB_SHA::7})."
+          RELEASE_NOTES="Automated APK build #${{ github.run_number }} (v1.0.${{ github.run_number }}) from main (${GITHUB_SHA::7})."
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest hepi-terabel-latest.apk --clobber
             gh release edit latest \
-              --title "Hepi Terabel Latest" \
+              --title "Hepi Terabel Latest (v1.0.${{ github.run_number }})" \
               --notes "$RELEASE_NOTES" \
               --latest
           else
             gh release create latest hepi-terabel-latest.apk \
-              --title "Hepi Terabel Latest" \
+              --title "Hepi Terabel Latest (v1.0.${{ github.run_number }})" \
               --notes "$RELEASE_NOTES" \
               --latest
+          fi
+
+      - name: Update Firebase RTDB latest_version_code
+        env:
+          RTDB_BASE_URL: https://hepi-terabel-default-rtdb.asia-southeast1.firebasedatabase.app
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 1.0.${{ github.run_number }}
+          UPDATE_URL: https://github.com/mdrajuislam900-oss/hepi-terabel/releases/latest/download/hepi-terabel-latest.apk
+          FIREBASE_DB_SECRET: ${{ secrets.FIREBASE_DATABASE_SECRET }}
+        run: |
+          AUTH_QUERY=""
+          if [ -n "$FIREBASE_DB_SECRET" ]; then
+            AUTH_QUERY="?auth=${FIREBASE_DB_SECRET}"
+          fi
+          UPDATED_AT=$(date +%s%3N)
+
+          CODE_STATUS=$(curl -sS -o /tmp/rtdb_code.out -w "%{http_code}" -X PUT \
+            -H "Content-Type: application/json" \
+            -d "$VERSION_CODE" \
+            "${RTDB_BASE_URL}/app_config/latest_version_code.json${AUTH_QUERY}" || echo "000")
+
+          PATCH_BODY=$(printf '{"versionCode":%s,"latestVersionCode":%s,"latest_version_code":%s,"versionName":"%s","updateUrl":"%s","updatedAt":%s}' \
+            "$VERSION_CODE" "$VERSION_CODE" "$VERSION_CODE" "$VERSION_NAME" "$UPDATE_URL" "$UPDATED_AT")
+
+          META_STATUS=$(curl -sS -o /tmp/rtdb_meta.out -w "%{http_code}" -X PATCH \
+            -H "Content-Type: application/json" \
+            -d "$PATCH_BODY" \
+            "${RTDB_BASE_URL}/app_config/latest_update.json${AUTH_QUERY}" || echo "000")
+
+          echo "RTDB /app_config/latest_version_code HTTP ${CODE_STATUS}"
+          echo "RTDB /app_config/latest_update HTTP ${META_STATUS}"
+
+          if [ "$CODE_STATUS" -ge 200 ] && [ "$CODE_STATUS" -lt 300 ]; then
+            echo "Updated /app_config/latest_version_code to ${VERSION_CODE} successfully."
+          else
+            echo "::warning::Could not update /app_config/latest_version_code (HTTP ${CODE_STATUS}). Check RTDB rules or set the FIREBASE_DATABASE_SECRET GitHub secret."
           fi

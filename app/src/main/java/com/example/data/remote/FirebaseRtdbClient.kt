@@ -20,6 +20,7 @@ import com.example.data.model.DEFAULT_UPDATE_RELEASE_NOTES
 import com.example.data.model.PaymentMethod
 import com.example.data.model.UPDATE_CONFIG_FALLBACK_RTDB_PATH
 import com.example.data.model.UPDATE_CONFIG_RTDB_PATH
+import com.example.data.model.UPDATE_VERSION_CODE_RTDB_PATH
 import com.example.data.model.RideChatMessage
 import com.example.data.model.RideStatus
 import com.example.data.model.UserRole
@@ -338,17 +339,56 @@ class FirebaseRtdbClient(
         withContext(Dispatchers.IO) {
             try {
                 var lastFailure: FetchResult<Nothing>? = null
+                var primaryConfig: AppUpdateConfig? = null
 
                 when (val primary = getJson(UPDATE_CONFIG_RTDB_PATH)) {
                     is FetchResult.Success -> {
                         primary.data?.let { obj ->
-                            return@withContext FetchResult.Success(
-                                parseUpdateConfigObject(obj, UPDATE_CONFIG_RTDB_PATH)
-                            )
+                            primaryConfig = parseUpdateConfigObject(obj, UPDATE_CONFIG_RTDB_PATH)
                         }
                     }
                     is FetchResult.PermissionDenied -> lastFailure = primary
                     is FetchResult.Failure -> lastFailure = primary
+                }
+
+                // Also read direct /app_config/latest_version_code (integer or string)
+                var directVersionCode: Int? = null
+                when (val codeResult = getRawText(UPDATE_VERSION_CODE_RTDB_PATH)) {
+                    is FetchResult.Success -> {
+                        val rawCode = codeResult.data?.trim()?.removeSurrounding("\"")?.trim().orEmpty()
+                        if (rawCode.isNotEmpty() && rawCode != "null") {
+                            directVersionCode = rawCode.toIntOrNull()
+                        }
+                    }
+                    is FetchResult.PermissionDenied -> if (lastFailure == null) lastFailure = codeResult
+                    is FetchResult.Failure -> if (lastFailure == null) lastFailure = codeResult
+                }
+
+                if (primaryConfig != null) {
+                    val base = primaryConfig!!
+                    val effective = if (directVersionCode != null && directVersionCode > base.versionCode) {
+                        base.copy(
+                            versionCode = directVersionCode,
+                            versionName = if (base.versionName.isBlank()) directVersionCode.toString() else base.versionName,
+                            sourcePath = "$UPDATE_CONFIG_RTDB_PATH + $UPDATE_VERSION_CODE_RTDB_PATH"
+                        )
+                    } else {
+                        base
+                    }
+                    return@withContext FetchResult.Success(effective)
+                }
+
+                if (directVersionCode != null && directVersionCode > 0) {
+                    return@withContext FetchResult.Success(
+                        AppUpdateConfig(
+                            versionCode = directVersionCode,
+                            versionName = directVersionCode.toString(),
+                            updateUrl = DEFAULT_UPDATE_APK_URL,
+                            releaseNotes = DEFAULT_UPDATE_RELEASE_NOTES,
+                            forceUpdate = false,
+                            sourcePath = UPDATE_VERSION_CODE_RTDB_PATH
+                        )
+                    )
                 }
 
                 // Fallback path: /appConfig/latestVersion (supports object, string "1.1", or int 2)
@@ -376,7 +416,13 @@ class FirebaseRtdbClient(
         }
 
     private fun parseUpdateConfigObject(obj: JSONObject, sourcePath: String): AppUpdateConfig {
-        val versionCode = obj.optInt("versionCode", obj.optInt("buildNumber", 0))
+        val candidates = listOf(
+            obj.optInt("latestVersionCode", 0),
+            obj.optInt("latest_version_code", 0),
+            obj.optInt("versionCode", 0),
+            obj.optInt("buildNumber", 0)
+        )
+        val versionCode = candidates.maxOrNull() ?: 0
         val versionName = obj.optString(
             "versionName",
             obj.optString("latestVersion", obj.optString("version", ""))
@@ -429,11 +475,13 @@ class FirebaseRtdbClient(
         }
     }
 
-    suspend fun putLatestUpdateConfig(config: AppUpdateConfig): FetchResult<Unit> =
-        putJson(
+    suspend fun putLatestUpdateConfig(config: AppUpdateConfig): FetchResult<Unit> {
+        val objectResult = putJson(
             UPDATE_CONFIG_RTDB_PATH,
             JSONObject().apply {
                 put("versionCode", config.versionCode)
+                put("latestVersionCode", config.versionCode)
+                put("latest_version_code", config.versionCode)
                 put("versionName", config.versionName)
                 put("updateUrl", config.updateUrl)
                 put("releaseNotes", config.releaseNotes)
@@ -441,6 +489,11 @@ class FirebaseRtdbClient(
                 put("updatedAt", config.updatedAt)
             }
         )
+        if (objectResult !is FetchResult.Success) return objectResult
+        // Mirror integer directly to /app_config/latest_version_code for easy RTDB reads & edits
+        putRawValue(UPDATE_VERSION_CODE_RTDB_PATH, config.versionCode.toString())
+        return objectResult
+    }
 
     suspend fun fetchDistributors(): FetchResult<List<DistributorEntity>> =
         withContext(Dispatchers.IO) {
@@ -640,6 +693,27 @@ class FirebaseRtdbClient(
 
     private suspend fun patchJson(path: String, json: JSONObject): FetchResult<Unit> =
         writeJson(path, json, isPatch = true)
+
+    private suspend fun putRawValue(path: String, rawJson: String): FetchResult<Unit> =
+        withContext(Dispatchers.IO) {
+            try {
+                val body = rawJson.toRequestBody(jsonMediaType)
+                val request = Request.Builder().url(endpoint(path)).put(body).build()
+                client.newCall(request).execute().use { response ->
+                    when {
+                        response.code == 401 || response.code == 403 ->
+                            FetchResult.PermissionDenied(response.code)
+                        !response.isSuccessful ->
+                            FetchResult.Failure("HTTP ${response.code}")
+                        else -> FetchResult.Success(Unit)
+                    }
+                }
+            } catch (e: IOException) {
+                FetchResult.Failure(e.message ?: "Network error")
+            } catch (e: Exception) {
+                FetchResult.Failure(e.message ?: "Write error")
+            }
+        }
 
     private suspend fun writeJson(path: String, json: JSONObject, isPatch: Boolean): FetchResult<Unit> =
         withContext(Dispatchers.IO) {

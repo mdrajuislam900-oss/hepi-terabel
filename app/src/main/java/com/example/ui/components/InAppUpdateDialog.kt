@@ -75,19 +75,26 @@ fun openUpdateApkUrl(
 fun InAppUpdateDialog(
     config: AppUpdateConfig,
     onLater: () -> Unit,
-    onOpenUrlError: (String) -> Unit
+    onOpenUrlError: (String) -> Unit,
+    isPreview: Boolean = false
 ) {
     val context = LocalContext.current
     val notes = config.releaseNotes.ifBlank { DEFAULT_UPDATE_RELEASE_NOTES }
     val hasBengaliInNotes = notes.any { it in '\u0980'..'\u09FF' }
+    val canDismiss = isPreview || !config.forceUpdate
+    val newVersionLabel = if (config.versionCode > 0) {
+        "v${config.versionName} (Code ${config.versionCode})"
+    } else {
+        "v${config.versionName}"
+    }
 
     AlertDialog(
         onDismissRequest = {
-            if (!config.forceUpdate) onLater()
+            if (canDismiss) onLater()
         },
         properties = DialogProperties(
-            dismissOnBackPress = !config.forceUpdate,
-            dismissOnClickOutside = !config.forceUpdate
+            dismissOnBackPress = canDismiss,
+            dismissOnClickOutside = canDismiss
         ),
         containerColor = UpdateDialogYellow,
         titleContentColor = UpdateDialogBlack,
@@ -95,7 +102,7 @@ fun InAppUpdateDialog(
         shape = RoundedCornerShape(24.dp),
         modifier = Modifier
             .border(2.dp, UpdateDialogBlack, RoundedCornerShape(24.dp))
-            .testTag("in_app_update_dialog"),
+            .testTag(if (isPreview) "in_app_update_preview_dialog" else "in_app_update_dialog"),
         icon = {
             Box(
                 modifier = Modifier
@@ -117,6 +124,21 @@ fun InAppUpdateDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                if (isPreview) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = UpdateDialogBlack,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    ) {
+                        Text(
+                            text = "PREVIEW MODE",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = UpdateDialogYellow,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 Text(
                     text = stringResource(R.string.update_dialog_title),
                     style = MaterialTheme.typography.titleLarge,
@@ -132,7 +154,58 @@ fun InAppUpdateDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Current version vs New version comparison block
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = UpdateDialogBlack,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Current Version",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = UpdateDialogYellow.copy(alpha = 0.72f)
+                            )
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = UpdateDialogYellow.copy(alpha = 0.9f)
+                            )
+                        }
+                        Text(
+                            text = "→",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = UpdateDialogYellow
+                        )
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "New Version",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = UpdateDialogYellow.copy(alpha = 0.72f)
+                            )
+                            Text(
+                                text = newVersionLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = UpdateDialogYellow
+                            )
+                        }
+                    }
+                }
+
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = UpdateDialogBlack.copy(alpha = 0.08f),
@@ -159,31 +232,18 @@ fun InAppUpdateDialog(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) → v${config.versionName}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = UpdateDialogBlack.copy(alpha = 0.85f)
-                    )
+                if (config.forceUpdate) {
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = UpdateDialogBlack
+                        color = UpdateDialogBlack,
+                        modifier = Modifier.align(Alignment.End)
                     ) {
                         Text(
-                            text = if (config.forceUpdate) {
-                                stringResource(R.string.update_required_badge)
-                            } else {
-                                "v${config.versionName}"
-                            },
+                            text = stringResource(R.string.update_required_badge),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.ExtraBold,
                             color = UpdateDialogYellow,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
                 }
@@ -219,7 +279,7 @@ fun InAppUpdateDialog(
                 )
             }
         },
-        dismissButton = if (!config.forceUpdate) {
+        dismissButton = if (canDismiss) {
             {
                 OutlinedButton(
                     onClick = onLater,
@@ -231,7 +291,7 @@ fun InAppUpdateDialog(
                         .testTag("update_dialog_later_button")
                 ) {
                     Text(
-                        text = stringResource(R.string.update_dialog_btn_later),
+                        text = if (isPreview) "Close" else stringResource(R.string.update_dialog_btn_later),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = UpdateDialogBlack,

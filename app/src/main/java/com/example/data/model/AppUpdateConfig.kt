@@ -4,6 +4,7 @@ const val DEFAULT_UPDATE_APK_URL =
     "https://github.com/mdrajuislam900-oss/hepi-terabel/releases/latest/download/hepi-terabel-latest.apk"
 
 const val UPDATE_CONFIG_RTDB_PATH = "app_config/latest_update"
+const val UPDATE_VERSION_CODE_RTDB_PATH = "app_config/latest_version_code"
 const val UPDATE_CONFIG_FALLBACK_RTDB_PATH = "appConfig/latestVersion"
 
 const val DEFAULT_UPDATE_RELEASE_NOTES =

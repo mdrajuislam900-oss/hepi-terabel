@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -25,12 +26,14 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -53,7 +56,9 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.model.AppUpdateConfig
 import com.example.data.model.DEFAULT_UPDATE_APK_URL
+import com.example.data.model.DEFAULT_UPDATE_RELEASE_NOTES
 import com.example.data.model.isUpdateAvailable
+import com.example.ui.components.InAppUpdateDialog
 import com.example.ui.theme.BrandBlack
 import com.example.ui.theme.BrandMuted
 import com.example.ui.theme.BrandYellow
@@ -91,6 +96,7 @@ fun AdminAppUpdateSettingsContent(
     var releaseNotesInput by remember { mutableStateOf(currentConfig?.releaseNotes ?: "New features and bug fixes") }
     var forceUpdate by remember { mutableStateOf(currentConfig?.forceUpdate ?: false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var showPreviewDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(currentConfig?.updatedAt, currentConfig?.versionCode, currentConfig?.versionName) {
         if (currentConfig != null) {
@@ -147,7 +153,7 @@ fun AdminAppUpdateSettingsContent(
                         color = BrandYellow
                     )
                     Text(
-                        text = "RTDB · /app_config/latest_update (fallback: /appConfig/latestVersion)",
+                        text = "RTDB · /app_config/latest_version_code & latest_update",
                         style = MaterialTheme.typography.labelSmall,
                         color = SurfaceCard.copy(alpha = 0.72f)
                     )
@@ -244,7 +250,7 @@ fun AdminAppUpdateSettingsContent(
                                 versionCodeInput = it.filter { c -> c.isDigit() }
                                 errorMessage = null
                             },
-                            label = { Text("versionCode") },
+                            label = { Text("latest_version_code") },
                             placeholder = { Text("e.g., 2") },
                             singleLine = true,
                             enabled = !isSaving,
@@ -448,8 +454,57 @@ fun AdminAppUpdateSettingsContent(
                             )
                         }
                     }
+                    OutlinedButton(
+                        onClick = { showPreviewDialog = true },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.5.dp, BrandBlack),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = BrandYellowSoft,
+                            contentColor = BrandBlack
+                        ),
+                        contentPadding = PaddingValues(vertical = 12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("admin_update_preview_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Visibility,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Preview Update Popup",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                 }
             }
         }
+    }
+
+    if (showPreviewDialog) {
+        val previewCode = (versionCodeInput.trim().toIntOrNull() ?: (BuildConfig.VERSION_CODE + 1))
+            .coerceAtLeast(1)
+        val previewName = versionNameInput.trim().ifBlank { "${BuildConfig.VERSION_NAME}.1" }
+        val previewUrl = updateUrlInput.trim().ifBlank { DEFAULT_UPDATE_APK_URL }
+        val previewNotes = releaseNotesInput.trim().ifBlank { DEFAULT_UPDATE_RELEASE_NOTES }
+        InAppUpdateDialog(
+            config = AppUpdateConfig(
+                versionCode = previewCode,
+                versionName = previewName,
+                updateUrl = previewUrl,
+                releaseNotes = previewNotes,
+                forceUpdate = forceUpdate
+            ),
+            onLater = { showPreviewDialog = false },
+            onOpenUrlError = { err ->
+                showPreviewDialog = false
+                errorMessage = err
+            },
+            isPreview = true
+        )
     }
 }

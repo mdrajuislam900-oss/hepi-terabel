@@ -9,10 +9,13 @@ plugins {
 }
 
 // --- Release Version Constants ---
-// Bump these values before pushing to `main` so GitHub Actions builds and publishes
-// `hepi-terabel-latest.apk` to the `latest` GitHub Release.
-val appVersionCode = 1
-val appVersionName = "1.0"
+// Automatically overridden in CI via `-PversionCode=<run_number> -PversionName=1.0.<run_number>`.
+// Local builds fall back cleanly to versionCode = 1, versionName = "1.0".
+val appVersionCode = (project.findProperty("versionCode") as? String)
+  ?.toIntOrNull()
+  ?.coerceAtLeast(1) ?: 1
+val appVersionName = (project.findProperty("versionName") as? String)
+  ?.takeIf { it.isNotBlank() } ?: "1.0"
 
 android {
   namespace = "com.example"
