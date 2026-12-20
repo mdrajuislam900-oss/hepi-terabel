@@ -187,6 +187,10 @@ class FirebaseRtdbClient(
                 put("kycStatus", kycStatus.lowercase(Locale.US))
                 if (user.distributorId.isNotBlank()) put("distributorId", user.distributorId)
                 if (user.loginPin.isNotBlank()) put("loginPin", user.loginPin)
+                if (user.uid.isNotBlank()) put("uid", user.uid)
+                if (user.phone.length == 10 && user.phone.all { it.isDigit() }) {
+                    put("authPhone", "+91${user.phone}")
+                }
                 put("updatedAt", user.updatedAt)
             }
         )
@@ -504,6 +508,7 @@ class FirebaseRtdbClient(
                     earnings = item.optInt("earnings", 0),
                     distributorId = item.optString("distributorId", "").trim(),
                     loginPin = item.optString("loginPin", "").trim(),
+                    uid = item.optString("uid", "").trim(),
                     updatedAt = item.optLong("updatedAt", 0L)
                 )
             )
@@ -542,6 +547,7 @@ class FirebaseRtdbClient(
 
                 val capDistributorId = cap.optString("distributorId", "").trim()
                 val capLoginPin = cap.optString("loginPin", "").trim()
+                val capUid = cap.optString("uid", "").trim()
 
                 if (existing != null) {
                     val useCapLoc = capLat != null && capLng != null && capLocTs >= existing.locationUpdatedAt
@@ -555,6 +561,7 @@ class FirebaseRtdbClient(
                         locationUpdatedAt = if (useCapLoc) capLocTs else existing.locationUpdatedAt,
                         distributorId = capDistributorId.ifBlank { existing.distributorId },
                         loginPin = capLoginPin.ifBlank { existing.loginPin },
+                        uid = capUid.ifBlank { existing.uid },
                         updatedAt = maxOf(existing.updatedAt, capUpdatedAt)
                     )
                 } else {
@@ -572,6 +579,7 @@ class FirebaseRtdbClient(
                         isBlocked = if (cap.has("isApproved")) !cap.optBoolean("isApproved", true) else false,
                         distributorId = capDistributorId,
                         loginPin = capLoginPin,
+                        uid = capUid,
                         updatedAt = capUpdatedAt
                     )
                 }
@@ -846,6 +854,10 @@ class FirebaseRtdbClient(
         if (profilePhotoBase64.isNotBlank()) put("profilePhotoBase64", profilePhotoBase64)
         if (distributorId.isNotBlank()) put("distributorId", distributorId)
         if (loginPin.isNotBlank()) put("loginPin", loginPin)
+        if (uid.isNotBlank()) put("uid", uid)
+        if (phone.length == 10 && phone.all { it.isDigit() }) {
+            put("authPhone", "+91$phone")
+        }
         put("isOnline", isOnline)
         put("isApproved", !isBlocked)
         put("earnings", earnings)

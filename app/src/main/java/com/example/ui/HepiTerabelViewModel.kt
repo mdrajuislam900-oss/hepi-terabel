@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.app.Activity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -34,9 +35,13 @@ import com.example.data.model.haversineDistanceKm
 import com.example.data.model.resolveLandmark
 import com.example.data.model.roundToTwoDecimals
 import com.example.data.remote.CloudSyncState
+import com.example.data.remote.FirebasePhoneAuthManager
 import com.example.data.remote.NominatimGeocodingClient
+import com.example.data.remote.PhoneOtpSendResult
+import com.example.data.remote.PhoneOtpVerifyResult
 import com.example.data.repository.DistributorAuthResult
 import com.example.data.repository.RideRepository
+import com.google.firebase.auth.PhoneAuthProvider
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -139,6 +144,9 @@ data class LoginDraft(
     val role: UserRole = UserRole.RIDER,
     val otpDigits: String = "",
     val isOtpStep: Boolean = false,
+    val isSendingOtp: Boolean = false,
+    val isVerifyingOtp: Boolean = false,
+    val resendSecondsRemaining: Int = 0,
     val isAdminModalOpen: Boolean = false,
     val adminId: String = "",
     val adminPassword: String = "",
@@ -373,6 +381,10 @@ class HepiTerabelViewModel(
     private val _nowMillis = MutableStateFlow(System.currentTimeMillis())
 
     private val geocodingClient = NominatimGeocodingClient()
+    private val phoneAuthManager = FirebasePhoneAuthManager()
+    private var otpVerificationId: String = ""
+    private var otpResendToken: PhoneAuthProvider.ForceResendingToken? = null
+    private var resendTimerJob: Job? = null
     private val _placeSuggestions = MutableStateFlow<List<Landmark>>(emptyList())
     private val _isSearchingPlaces = MutableStateFlow(false)
     private val _isFetchingGps = MutableStateFlow(false)
@@ -1030,6 +1042,9 @@ class HepiTerabelViewModel(
 
     fun updateLoginPhone(phone: String) {
         val digitsOnly = phone.filter { it.isDigit() }.take(10)
+        if (digitsOnly != _loginDraft.value.phone) {
+            clearOtpSession()
+        }
         _loginDraft.update { current ->
             val wasMatching = matchesAdminTrigger(current.name, current.phone)
             val nowMatching = matchesAdminTrigger(current.name, digitsOnly)
@@ -1047,10 +1062,14 @@ class HepiTerabelViewModel(
 
     fun updateLoginRole(role: UserRole) {
         val safeRole = if (role == UserRole.ADMIN) UserRole.RIDER else role
+        clearOtpSession()
         _loginDraft.update {
             it.copy(
                 role = safeRole,
                 isOtpStep = false,
+                isSendingOtp = false,
+                isVerifyingOtp = false,
+                resendSecondsRemaining = 0,
                 otpDigits = "",
                 errorMessage = null
             )
@@ -1099,8 +1118,29 @@ class HepiTerabelViewModel(
         }
     }
 
-    fun proceedToOtp() {
+    private fun clearOtpSession() {
+        resendTimerJob?.cancel()
+        resendTimerJob = null
+        otpVerificationId = ""
+        otpResendToken = null
+    }
+
+    private fun startResendCountdown(seconds: Int = 30) {
+        resendTimerJob?.cancel()
+        _loginDraft.update { it.copy(resendSecondsRemaining = seconds) }
+        resendTimerJob = viewModelScope.launch {
+            var remaining = seconds
+            while (remaining > 0) {
+                delay(1000L)
+                remaining -= 1
+                _loginDraft.update { it.copy(resendSecondsRemaining = remaining) }
+            }
+        }
+    }
+
+    fun sendOtp(activity: Activity) {
         val draft = _loginDraft.value
+        if (draft.isSendingOtp || draft.isVerifyingOtp) return
         when {
             matchesAdminTrigger(draft.name, draft.phone) -> {
                 _loginDraft.update {
@@ -1114,39 +1154,181 @@ class HepiTerabelViewModel(
                 }
             }
             draft.name.trim().length < 2 ->
-                _loginDraft.update { it.copy(errorMessage = "Please enter your name") }
-            draft.phone.length < 10 ->
-                _loginDraft.update { it.copy(errorMessage = "Enter a valid 10-digit mobile number") }
+                _loginDraft.update { it.copy(errorMessage = "Please enter your full name") }
+            draft.phone.length != 10 ->
+                _loginDraft.update {
+                    it.copy(errorMessage = "Invalid phone number. Enter a valid 10-digit mobile number.")
+                }
             else -> {
-                _loginDraft.update { it.copy(isOtpStep = true, otpDigits = "", errorMessage = null) }
-                emitMessage("Demo OTP sent to +91 ${draft.phone} (any 4 digits work)")
+                _loginDraft.update {
+                    it.copy(isSendingOtp = true, errorMessage = null)
+                }
+                phoneAuthManager.sendOtp(
+                    activity = activity,
+                    rawTenDigitPhone = draft.phone,
+                    resendToken = null
+                ) { result ->
+                    when (result) {
+                        is PhoneOtpSendResult.CodeSent -> {
+                            otpVerificationId = result.verificationId
+                            otpResendToken = result.resendToken
+                            _loginDraft.update {
+                                it.copy(
+                                    isSendingOtp = false,
+                                    isOtpStep = true,
+                                    otpDigits = "",
+                                    errorMessage = null
+                                )
+                            }
+                            startResendCountdown(30)
+                            emitMessage("OTP sent to +91 ${draft.phone} for Hepi Terabel")
+                        }
+                        is PhoneOtpSendResult.AutoVerified -> {
+                            completeVerifiedPhoneLogin(
+                                name = draft.name,
+                                phone = draft.phone,
+                                role = draft.role,
+                                uid = result.user.uid
+                            )
+                        }
+                        is PhoneOtpSendResult.Error -> {
+                            _loginDraft.update {
+                                it.copy(
+                                    isSendingOtp = false,
+                                    errorMessage = result.message
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun resendOtp(activity: Activity) {
+        val draft = _loginDraft.value
+        if (draft.isSendingOtp || draft.isVerifyingOtp || draft.resendSecondsRemaining > 0) return
+        if (draft.phone.length != 10) {
+            _loginDraft.update {
+                it.copy(errorMessage = "Invalid phone number. Enter a valid 10-digit mobile number.")
+            }
+            return
+        }
+        _loginDraft.update { it.copy(isSendingOtp = true, errorMessage = null) }
+        phoneAuthManager.sendOtp(
+            activity = activity,
+            rawTenDigitPhone = draft.phone,
+            resendToken = otpResendToken
+        ) { result ->
+            when (result) {
+                is PhoneOtpSendResult.CodeSent -> {
+                    otpVerificationId = result.verificationId
+                    otpResendToken = result.resendToken
+                    _loginDraft.update {
+                        it.copy(
+                            isSendingOtp = false,
+                            otpDigits = "",
+                            errorMessage = null
+                        )
+                    }
+                    startResendCountdown(30)
+                    emitMessage("New OTP sent to +91 ${draft.phone} for Hepi Terabel")
+                }
+                is PhoneOtpSendResult.AutoVerified -> {
+                    completeVerifiedPhoneLogin(
+                        name = draft.name,
+                        phone = draft.phone,
+                        role = draft.role,
+                        uid = result.user.uid
+                    )
+                }
+                is PhoneOtpSendResult.Error -> {
+                    _loginDraft.update {
+                        it.copy(isSendingOtp = false, errorMessage = result.message)
+                    }
+                }
             }
         }
     }
 
     fun backToCredentials() {
-        _loginDraft.update { it.copy(isOtpStep = false, otpDigits = "", errorMessage = null) }
+        clearOtpSession()
+        _loginDraft.update {
+            it.copy(
+                isOtpStep = false,
+                isSendingOtp = false,
+                isVerifyingOtp = false,
+                resendSecondsRemaining = 0,
+                otpDigits = "",
+                errorMessage = null
+            )
+        }
     }
 
     fun updateLoginOtp(otp: String) {
-        val digits = otp.filter { it.isDigit() }.take(4)
+        val digits = otp.filter { it.isDigit() }.take(6)
         _loginDraft.update { it.copy(otpDigits = digits, errorMessage = null) }
     }
 
-    fun verifyOtpAndLogin() {
+    fun verifyOtpAndLogin(activity: Activity) {
         val draft = _loginDraft.value
-        if (draft.otpDigits.length != 4) {
-            _loginDraft.update { it.copy(errorMessage = "Enter any 4-digit OTP to continue") }
+        if (draft.isVerifyingOtp || draft.isSendingOtp) return
+        if (draft.otpDigits.length != 6) {
+            _loginDraft.update {
+                it.copy(errorMessage = "Please enter the 6-digit OTP sent to +91 ${draft.phone}.")
+            }
             return
         }
+        if (otpVerificationId.isBlank()) {
+            _loginDraft.update {
+                it.copy(errorMessage = "OTP session expired. Tap Resend OTP to get a new code.")
+            }
+            return
+        }
+        _loginDraft.update { it.copy(isVerifyingOtp = true, errorMessage = null) }
+        phoneAuthManager.verifyOtp(
+            activity = activity,
+            verificationId = otpVerificationId,
+            otpCode = draft.otpDigits
+        ) { result ->
+            when (result) {
+                is PhoneOtpVerifyResult.Success -> {
+                    completeVerifiedPhoneLogin(
+                        name = draft.name,
+                        phone = draft.phone,
+                        role = draft.role,
+                        uid = result.user.uid
+                    )
+                }
+                is PhoneOtpVerifyResult.Error -> {
+                    _loginDraft.update {
+                        it.copy(isVerifyingOtp = false, errorMessage = result.message)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun completeVerifiedPhoneLogin(
+        name: String,
+        phone: String,
+        role: UserRole,
+        uid: String
+    ) {
+        clearOtpSession()
         viewModelScope.launch {
-            val user = repository.loginOrRegisterUser(draft.name, draft.phone, draft.role)
+            val user = repository.loginOrRegisterUser(
+                name = name,
+                phone = phone,
+                role = role,
+                uid = uid
+            )
             _isLoggedOut.value = false
             _sessionPhone.value = user.phone
             _currentUser.value = user
             _loginDraft.value = LoginDraft()
             _currentTab.value = MainTab.HOME
-            emitMessage("Welcome, ${user.name}! Signed in as ${user.userRole().label}.")
+            emitMessage("Welcome to Hepi Terabel, ${user.name}! Signed in as ${user.userRole().label}.")
         }
     }
 
@@ -1209,7 +1391,9 @@ class HepiTerabelViewModel(
         val phoneToClear = _currentUser.value?.phone ?: _sessionPhone.value
         // 1. Flip explicit guard immediately so no background observer or sync can re-login
         _isLoggedOut.value = true
-        // 2. Detach active observers & background search jobs
+        // 2. Detach active observers, OTP timers & background search jobs
+        clearOtpSession()
+        phoneAuthManager.signOut()
         userObserverJob?.cancel()
         userObserverJob = null
         placeSearchJob?.cancel()

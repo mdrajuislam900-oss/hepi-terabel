@@ -24,6 +24,7 @@ data class UserEntity(
     val earnings: Int = 0,
     val distributorId: String = "",
     val loginPin: String = "",
+    val uid: String = "",
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     val isApproved: Boolean

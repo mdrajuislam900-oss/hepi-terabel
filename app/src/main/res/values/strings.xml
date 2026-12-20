@@ -1,14 +1,17 @@
 <resources>
     <string name="app_name">Hepi Terabel</string>
     <string name="brand_tagline">Fast rides. Fair fares. Every turn.</string>
-    <string name="login_subtitle">Enter your name and mobile number to hop in or earn on the road.</string>
+    <string name="login_subtitle">Verify your mobile number with SMS OTP to ride or earn with Hepi Terabel.</string>
     <string name="role_rider_title">Rider</string>
     <string name="role_rider_subtitle">Book a Ride</string>
     <string name="role_captain_title">Captain</string>
     <string name="role_captain_subtitle">Drive &amp; Earn</string>
-    <string name="otp_demo_hint">Demo mode: enter any 4 digits to continue</string>
+    <string name="otp_verification_prompt">Enter the 6-digit SMS OTP sent to verify your Hepi Terabel account.</string>
     <string name="btn_send_otp">Send OTP</string>
-    <string name="btn_verify_login">Verify &amp; Continue</string>
+    <string name="btn_sending_otp">Sending OTP…</string>
+    <string name="btn_verify_login">Verify OTP</string>
+    <string name="btn_verifying_otp">Verifying OTP…</string>
+    <string name="btn_resend_otp">Resend OTP</string>
     <string name="btn_change_number">Edit details</string>
     <string name="pickup_label">Pickup Location</string>
     <string name="dropoff_label">Drop-off Location</string>

@@ -77,7 +77,12 @@ interface RideRepository {
     fun getActiveSessionPhone(): String?
     fun saveActiveSessionPhone(phone: String?)
     fun observeUser(phone: String): Flow<UserEntity?>
-    suspend fun loginOrRegisterUser(name: String, phone: String, role: UserRole): UserEntity
+    suspend fun loginOrRegisterUser(
+        name: String,
+        phone: String,
+        role: UserRole,
+        uid: String = ""
+    ): UserEntity
     suspend fun loginAsAdmin(adminId: String, password: String): UserEntity?
     suspend fun switchUserRole(phone: String, newRole: UserRole)
     suspend fun updatePaymentPreference(phone: String, method: PaymentMethod)
@@ -368,6 +373,7 @@ class LocalRoomRideRepository(
                             val keepLocalVeh = r.vehicleType.ifBlank { l?.vehicleType.orEmpty() }
                             val keepLocalDist = r.distributorId.ifBlank { l?.distributorId.orEmpty() }
                             val keepLocalPin = r.loginPin.ifBlank { l?.loginPin.orEmpty() }
+                            val keepLocalUid = r.uid.ifBlank { l?.uid.orEmpty() }
                             val useLocalLoc = l != null && l.locationUpdatedAt > r.locationUpdatedAt
                             dao.upsertUser(
                                 r.copy(
@@ -375,6 +381,7 @@ class LocalRoomRideRepository(
                                     vehicleType = keepLocalVeh,
                                     distributorId = keepLocalDist,
                                     loginPin = keepLocalPin,
+                                    uid = keepLocalUid,
                                     liveLat = if (useLocalLoc) l.liveLat else r.liveLat,
                                     liveLng = if (useLocalLoc) l.liveLng else r.liveLng,
                                     locationUpdatedAt = if (useLocalLoc) l.locationUpdatedAt else r.locationUpdatedAt
@@ -628,8 +635,14 @@ class LocalRoomRideRepository(
 
     override fun observeUser(phone: String): Flow<UserEntity?> = dao.observeUser(phone)
 
-    override suspend fun loginOrRegisterUser(name: String, phone: String, role: UserRole): UserEntity {
-        val cleanPhone = phone.filter { it.isDigit() }.takeLast(10).ifEmpty { "9876543210" }
+    override suspend fun loginOrRegisterUser(
+        name: String,
+        phone: String,
+        role: UserRole,
+        uid: String
+    ): UserEntity {
+        val cleanPhone = phone.filter { it.isDigit() }.takeLast(10)
+        require(cleanPhone.length == 10) { "A valid 10-digit phone number is required." }
         val existing = dao.getUser(cleanPhone)
         val assignedPlate = existing?.vehicleNumber.orEmpty()
         val isNewCaptain = role == UserRole.CAPTAIN && existing == null
@@ -657,6 +670,7 @@ class LocalRoomRideRepository(
             earnings = existing?.earnings ?: 0,
             distributorId = existing?.distributorId.orEmpty(),
             loginPin = existing?.loginPin.orEmpty(),
+            uid = uid.trim().ifBlank { existing?.uid.orEmpty() },
             updatedAt = System.currentTimeMillis()
         )
         dao.upsertUser(user)

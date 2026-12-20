@@ -41,12 +41,15 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.SportsMotorsports
 import androidx.compose.material.icons.rounded.TwoWheeler
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -102,6 +105,7 @@ fun LoginScreen(
     onPhoneChange: (String) -> Unit,
     onRoleSelect: (UserRole) -> Unit,
     onSendOtp: () -> Unit,
+    onResendOtp: () -> Unit,
     onOtpChange: (String) -> Unit,
     onVerifyOtp: () -> Unit,
     onBackToCredentials: () -> Unit,
@@ -143,13 +147,24 @@ fun LoginScreen(
                     shape = RoundedCornerShape(50),
                     color = BrandYellowSoft
                 ) {
-                    Text(
-                        text = "DEMO",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = BrandBlack,
-                        letterSpacing = 1.sp,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VerifiedUser,
+                            contentDescription = "OTP protected",
+                            tint = BrandBlack,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "OTP LOGIN",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandBlack,
+                            letterSpacing = 0.8.sp
+                        )
+                    }
                 }
             }
 
@@ -219,6 +234,7 @@ fun LoginScreen(
                             draft = draft,
                             onOtpChange = onOtpChange,
                             onVerifyOtp = onVerifyOtp,
+                            onResendOtp = onResendOtp,
                             onBackToCredentials = onBackToCredentials
                         )
 
@@ -303,7 +319,7 @@ private fun CredentialsFormContent(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = "Welcome aboard",
+                text = "Welcome to Hepi Terabel",
                 style = MaterialTheme.typography.headlineMedium,
                 color = BrandBlack
             )
@@ -380,36 +396,59 @@ private fun CredentialsFormContent(
         )
 
         draft.errorMessage?.let { error ->
-            Text(
-                text = error,
-                style = MaterialTheme.typography.bodySmall,
-                color = StatusRed,
-                fontWeight = FontWeight.SemiBold
-            )
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = StatusRed.copy(alpha = 0.09f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StatusRed,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                )
+            }
         }
 
         Button(
             onClick = onSendOtp,
+            enabled = !draft.isSendingOtp,
             shape = RoundedCornerShape(16.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = BrandYellow,
-                contentColor = BrandBlack
+                contentColor = BrandBlack,
+                disabledContainerColor = BrandYellow.copy(alpha = 0.6f),
+                disabledContentColor = BrandBlack.copy(alpha = 0.7f)
             ),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(54.dp)
                 .testTag("send_otp_button")
         ) {
-            Text(
-                text = stringResource(R.string.btn_send_otp),
-                style = MaterialTheme.typography.labelLarge
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
+            if (draft.isSendingOtp) {
+                CircularProgressIndicator(
+                    color = BrandBlack,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = stringResource(R.string.btn_sending_otp),
+                    style = MaterialTheme.typography.labelLarge
+                )
+            } else {
+                Text(
+                    text = stringResource(R.string.btn_send_otp),
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }
@@ -632,13 +671,14 @@ private fun OtpVerificationContent(
     draft: LoginDraft,
     onOtpChange: (String) -> Unit,
     onVerifyOtp: () -> Unit,
+    onResendOtp: () -> Unit,
     onBackToCredentials: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -646,6 +686,7 @@ private fun OtpVerificationContent(
         ) {
             IconButton(
                 onClick = onBackToCredentials,
+                enabled = !draft.isVerifyingOtp,
                 modifier = Modifier.testTag("otp_back_button")
             ) {
                 Icon(
@@ -656,8 +697,9 @@ private fun OtpVerificationContent(
             }
             Column {
                 Text(
-                    text = "Enter 4-digit OTP",
-                    style = MaterialTheme.typography.headlineMedium,
+                    text = "Verify Hepi Terabel OTP",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
                     color = BrandBlack
                 )
                 Text(
@@ -669,25 +711,37 @@ private fun OtpVerificationContent(
         }
 
         Surface(
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(14.dp),
             color = BrandYellowSoft,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(
-                text = stringResource(R.string.otp_demo_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = BrandBlack,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Sms,
+                    contentDescription = "SMS verification",
+                    tint = BrandBlack,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = stringResource(R.string.otp_verification_prompt),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BrandBlack,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
 
         OutlinedTextField(
             value = draft.otpDigits,
             onValueChange = onOtpChange,
+            enabled = !draft.isVerifyingOtp,
             placeholder = {
                 Text(
-                    text = "● ● ● ●",
+                    text = "● ● ● ● ● ●",
                     modifier = Modifier.fillMaxWidth(),
                     textAlign = TextAlign.Center,
                     color = OutlineLight
@@ -695,9 +749,9 @@ private fun OtpVerificationContent(
             },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            textStyle = MaterialTheme.typography.headlineLarge.copy(
+            textStyle = MaterialTheme.typography.headlineMedium.copy(
                 fontFamily = JetBrainsMonoFamily,
-                letterSpacing = 14.sp,
+                letterSpacing = 10.sp,
                 textAlign = TextAlign.Center,
                 color = BrandBlack
             ),
@@ -715,36 +769,97 @@ private fun OtpVerificationContent(
         )
 
         draft.errorMessage?.let { error ->
-            Text(
-                text = error,
-                style = MaterialTheme.typography.bodySmall,
-                color = StatusRed,
-                fontWeight = FontWeight.SemiBold
-            )
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = StatusRed.copy(alpha = 0.09f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StatusRed,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                )
+            }
         }
 
         Button(
             onClick = onVerifyOtp,
+            enabled = !draft.isVerifyingOtp && !draft.isSendingOtp && draft.otpDigits.length == 6,
             shape = RoundedCornerShape(16.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = BrandBlack,
-                contentColor = BrandYellow
+                contentColor = BrandYellow,
+                disabledContainerColor = BrandBlack.copy(alpha = 0.45f),
+                disabledContentColor = BrandYellow.copy(alpha = 0.7f)
             ),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(54.dp)
                 .testTag("verify_login_button")
         ) {
+            if (draft.isVerifyingOtp) {
+                CircularProgressIndicator(
+                    color = BrandYellow,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = stringResource(R.string.btn_verifying_otp),
+                    style = MaterialTheme.typography.labelLarge
+                )
+            } else {
+                Text(
+                    text = stringResource(R.string.btn_verify_login),
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
-                text = stringResource(R.string.btn_verify_login),
-                style = MaterialTheme.typography.labelLarge
+                text = "Didn't receive SMS?",
+                style = MaterialTheme.typography.bodySmall,
+                color = BrandMuted
             )
-            Spacer(modifier = Modifier.width(8.dp))
-            Icon(
-                imageVector = Icons.Rounded.CheckCircle,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
+            if (draft.resendSecondsRemaining > 0) {
+                Text(
+                    text = "Resend OTP in ${draft.resendSecondsRemaining}s",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = BrandMuted,
+                    modifier = Modifier
+                        .padding(vertical = 12.dp, horizontal = 4.dp)
+                        .testTag("resend_otp_countdown")
+                )
+            } else {
+                TextButton(
+                    onClick = onResendOtp,
+                    enabled = !draft.isSendingOtp && !draft.isVerifyingOtp,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("resend_otp_button")
+                ) {
+                    Text(
+                        text = if (draft.isSendingOtp) "Sending OTP…" else stringResource(R.string.btn_resend_otp),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = BrandBlack
+                    )
+                }
+            }
         }
     }
 }
