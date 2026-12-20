@@ -42,10 +42,13 @@ sealed class PhoneOtpVerifyResult {
  */
 class FirebasePhoneAuthManager {
 
-    fun isFirebaseConfigured(activity: Activity): Boolean =
-        runCatching {
-            FirebaseApp.getApps(activity.applicationContext).isNotEmpty()
-        }.getOrDefault(false)
+    private fun ensureFirebaseAuth(activity: Activity): FirebaseAuth {
+        val appContext = activity.applicationContext
+        if (FirebaseApp.getApps(appContext).isEmpty()) {
+            FirebaseApp.initializeApp(appContext)
+        }
+        return FirebaseAuth.getInstance()
+    }
 
     fun sendOtp(
         activity: Activity,
@@ -59,21 +62,13 @@ class FirebasePhoneAuthManager {
             return
         }
 
-        if (!isFirebaseConfigured(activity)) {
-            onResult(
-                PhoneOtpSendResult.Error(
-                    "Firebase Phone Auth is not configured for this build yet. Add google-services.json from your hepi-terabel Firebase Console (with Phone Sign-In enabled and SHA-1/SHA-256 registered)."
-                )
-            )
-            return
-        }
-
         val auth = try {
-            FirebaseAuth.getInstance()
+            ensureFirebaseAuth(activity)
         } catch (e: Exception) {
             onResult(
                 PhoneOtpSendResult.Error(
-                    "Could not initialize Hepi Terabel Phone Auth. Please check Firebase configuration."
+                    e.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Could not initialize Hepi Terabel Phone Auth. Please check google-services.json."
                 )
             )
             return
@@ -136,19 +131,15 @@ class FirebasePhoneAuthManager {
             onResult(PhoneOtpVerifyResult.Error("Verification session expired. Tap Resend OTP to get a new code."))
             return
         }
-        if (!isFirebaseConfigured(activity)) {
+        val auth = try {
+            ensureFirebaseAuth(activity)
+        } catch (e: Exception) {
             onResult(
                 PhoneOtpVerifyResult.Error(
-                    "Firebase Phone Auth is not configured for this build yet. Add google-services.json from your hepi-terabel Firebase Console."
+                    e.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Hepi Terabel verification service is unavailable right now."
                 )
             )
-            return
-        }
-
-        val auth = try {
-            FirebaseAuth.getInstance()
-        } catch (_: Exception) {
-            onResult(PhoneOtpVerifyResult.Error("Hepi Terabel verification service is unavailable right now."))
             return
         }
 

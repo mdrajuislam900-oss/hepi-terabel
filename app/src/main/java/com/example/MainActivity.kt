@@ -93,6 +93,7 @@ import com.example.data.model.RideStatus
 import com.example.ui.components.RideQuickChatSheet
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfacePage
+import com.google.firebase.FirebaseApp
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -107,6 +108,12 @@ class MainActivity : ComponentActivity() {
                 android.graphics.Color.TRANSPARENT
             )
         )
+
+        runCatching {
+            if (FirebaseApp.getApps(applicationContext).isEmpty()) {
+                FirebaseApp.initializeApp(applicationContext)
+            }
+        }
 
         val db = AppDatabase.getInstance(applicationContext)
         val repository = LocalRoomRideRepository(applicationContext, db.hepiTerabelDao())
