@@ -33,6 +33,9 @@ jobs:
             git push
           fi
 
+      - name: Print SHA-1 and SHA-256
+        run: keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:"
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
