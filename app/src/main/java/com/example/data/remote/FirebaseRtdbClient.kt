@@ -1290,6 +1290,293 @@ class FirebaseRtdbClient(
         put("updatedAt", updatedAt)
     }
 
+    // --- Distributor Applications (RTDB: distributor_applications & distributor_status) ---
+    suspend fun fetchDistributorApplications(): FetchResult<List<DistributorApplication>> =
+        withContext(Dispatchers.IO) {
+            try {
+                val appsResult = getJson("distributor_applications")
+                val statusResult = getJson("distributor_status")
+
+                if (appsResult !is FetchResult.Success && statusResult !is FetchResult.Success) {
+                    return@withContext when {
+                        appsResult is FetchResult.PermissionDenied && statusResult is FetchResult.PermissionDenied -> appsResult
+                        appsResult is FetchResult.Failure -> appsResult
+                        statusResult is FetchResult.Failure -> statusResult
+                        appsResult is FetchResult.PermissionDenied -> appsResult
+                        statusResult is FetchResult.PermissionDenied -> statusResult
+                        else -> FetchResult.Failure("Unable to load distributor applications")
+                    }
+                }
+
+                val appsObj = (appsResult as? FetchResult.Success)?.data
+                val statusObj = (statusResult as? FetchResult.Success)?.data
+                FetchResult.Success(parseDistributorApplications(appsObj, statusObj))
+            } catch (e: IOException) {
+                FetchResult.Failure(e.message ?: "Network error")
+            } catch (e: Exception) {
+                FetchResult.Failure(e.message ?: "Parse error")
+            }
+        }
+
+    suspend fun patchDistributorApplicationStatus(
+        application: DistributorApplication,
+        newStatus: String
+    ): FetchResult<Unit> {
+        val now = System.currentTimeMillis()
+        val payload = JSONObject().apply {
+            put("status", newStatus)
+            put("updatedAt", now)
+        }
+        return patchApplicationNodes(application, payload)
+    }
+
+    suspend fun patchDistributorApplicationCredentials(
+        application: DistributorApplication,
+        distributorId: String,
+        distributorPassword: String
+    ): FetchResult<Unit> {
+        val now = System.currentTimeMillis()
+        val payload = JSONObject().apply {
+            put("kycStatus", DistributorApplication.KYC_VERIFIED)
+            put("distributorId", distributorId)
+            put("distributorPassword", distributorPassword)
+            put("updatedAt", now)
+        }
+        return patchApplicationNodes(application, payload)
+    }
+
+    private suspend fun patchApplicationNodes(
+        application: DistributorApplication,
+        payload: JSONObject
+    ): FetchResult<Unit> {
+        val targets = linkedSetOf<String>()
+        if (application.existsInApplicationsNode && isSafeRtdbKey(application.id)) {
+            targets.add("distributor_applications/${application.id}")
+        }
+        val statusKey = application.statusNodeKey.ifBlank { application.referenceNumber.ifBlank { application.id } }
+        if (isSafeRtdbKey(statusKey) && (application.existsInStatusNode || application.referenceNumber.isNotBlank())) {
+            targets.add("distributor_status/$statusKey")
+        }
+        if (targets.isEmpty() && isSafeRtdbKey(application.id)) {
+            targets.add("distributor_applications/${application.id}")
+        }
+
+        var anySuccess = false
+        var lastError: FetchResult<Unit> = FetchResult.Failure("No valid RTDB path for application")
+        for (path in targets) {
+            when (val res = patchJson(path, payload)) {
+                is FetchResult.Success -> anySuccess = true
+                is FetchResult.PermissionDenied -> lastError = res
+                is FetchResult.Failure -> lastError = res
+            }
+        }
+        return if (anySuccess) FetchResult.Success(Unit) else lastError
+    }
+
+    private fun isSafeRtdbKey(key: String): Boolean {
+        if (key.isBlank()) return false
+        return key.none { it == '.' || it == '#' || it == '$' || it == '[' || it == ']' || it == '/' }
+    }
+
+    private fun parseDistributorApplications(
+        appsObj: JSONObject?,
+        statusObj: JSONObject?
+    ): List<DistributorApplication> {
+        val results = mutableListOf<DistributorApplication>()
+        val byId = mutableMapOf<String, Int>()
+        val byRef = mutableMapOf<String, Int>()
+
+        if (appsObj != null) {
+            val keys = appsObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val item = appsObj.optJSONObject(key) ?: continue
+                val parsed = parseSingleDistributorApplication(
+                    key = key,
+                    obj = item,
+                    fromAppsNode = true,
+                    fromStatusNode = false
+                )
+                val idx = results.size
+                results.add(parsed)
+                byId[key] = idx
+                if (parsed.referenceNumber.isNotBlank()) {
+                    byRef[parsed.referenceNumber.uppercase(Locale.US)] = idx
+                }
+            }
+        }
+
+        if (statusObj != null) {
+            val keys = statusObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val item = statusObj.optJSONObject(key) ?: continue
+                val parsedStatus = parseSingleDistributorApplication(
+                    key = key,
+                    obj = item,
+                    fromAppsNode = false,
+                    fromStatusNode = true
+                )
+                val matchIndex = byRef[key.uppercase(Locale.US)]
+                    ?: byRef[parsedStatus.referenceNumber.uppercase(Locale.US)]
+                    ?: byId[key]
+
+                if (matchIndex != null) {
+                    val existing = results[matchIndex]
+                    val preferStatusNode = parsedStatus.updatedAtMillis >= existing.updatedAtMillis &&
+                        parsedStatus.updatedAtMillis > 0L
+                    val mergedDocs = DistributorApplicationDocuments(
+                        aadhaarUrl = existing.documents.aadhaarUrl.ifBlank { parsedStatus.documents.aadhaarUrl },
+                        panUrl = existing.documents.panUrl.ifBlank { parsedStatus.documents.panUrl },
+                        voterUrl = existing.documents.voterUrl.ifBlank { parsedStatus.documents.voterUrl },
+                        educationUrl = existing.documents.educationUrl.ifBlank { parsedStatus.documents.educationUrl }
+                    )
+                    results[matchIndex] = existing.copy(
+                        referenceNumber = existing.referenceNumber.ifBlank { parsedStatus.referenceNumber },
+                        fullName = if (existing.fullName == "Unnamed Applicant") {
+                            parsedStatus.fullName
+                        } else existing.fullName,
+                        phone = existing.phone.ifBlank { parsedStatus.phone },
+                        email = existing.email.ifBlank { parsedStatus.email },
+                        cityArea = existing.cityArea.ifBlank { parsedStatus.cityArea },
+                        experience = existing.experience.ifBlank { parsedStatus.experience },
+                        status = if (preferStatusNode && parsedStatus.rawStatusPresent) {
+                            parsedStatus.status
+                        } else existing.status,
+                        kycStatus = if (preferStatusNode && parsedStatus.kycStatus.isNotBlank()) {
+                            parsedStatus.kycStatus
+                        } else existing.kycStatus.ifBlank { parsedStatus.kycStatus },
+                        distributorId = existing.distributorId.ifBlank { parsedStatus.distributorId },
+                        distributorPassword = existing.distributorPassword.ifBlank { parsedStatus.distributorPassword },
+                        documents = mergedDocs,
+                        createdAtMillis = if (existing.createdAtMillis > 0L) existing.createdAtMillis else parsedStatus.createdAtMillis,
+                        updatedAtMillis = maxOf(existing.updatedAtMillis, parsedStatus.updatedAtMillis),
+                        existsInStatusNode = true,
+                        statusNodeKey = key
+                    )
+                } else {
+                    val idx = results.size
+                    results.add(parsedStatus)
+                    byId[key] = idx
+                    if (parsedStatus.referenceNumber.isNotBlank()) {
+                        byRef[parsedStatus.referenceNumber.uppercase(Locale.US)] = idx
+                    }
+                }
+            }
+        }
+
+        return results.sortedByDescending { maxOf(it.createdAtMillis, it.updatedAtMillis) }
+    }
+
+    private fun parseSingleDistributorApplication(
+        key: String,
+        obj: JSONObject,
+        fromAppsNode: Boolean,
+        fromStatusNode: Boolean
+    ): DistributorApplication {
+        val rawRef = optFirstNonBlank(
+            obj,
+            "referenceNumber",
+            "reference_number",
+            "refNumber",
+            "refNo",
+            "applicationNumber"
+        )
+        val referenceNumber = rawRef.ifBlank {
+            if (key.startsWith("HT-", ignoreCase = true) || fromStatusNode) key else ""
+        }
+        val fullName = optFirstNonBlank(obj, "fullName", "full_name", "name")
+        val phone = optFirstNonBlank(obj, "phone", "phoneNumber", "phone_number", "mobile")
+        val email = optFirstNonBlank(obj, "email", "emailAddress", "email_address")
+        val cityAreaRaw = optFirstNonBlank(obj, "cityArea", "city_area", "city", "area", "location")
+        val districtRaw = optFirstNonBlank(obj, "district")
+        val combinedLocation = buildString {
+            if (cityAreaRaw.isNotBlank()) append(cityAreaRaw)
+            if (districtRaw.isNotBlank() && !cityAreaRaw.contains(districtRaw, ignoreCase = true)) {
+                if (isNotEmpty()) append(", ")
+                append(districtRaw)
+            }
+        }
+        val experience = optFirstNonBlank(
+            obj,
+            "experience",
+            "currentBusiness",
+            "current_business",
+            "business",
+            "experienceBusiness"
+        )
+        val rawStatus = optFirstNonBlank(obj, "status")
+        val kycStatus = optFirstNonBlank(obj, "kycStatus", "kyc_status")
+        val distributorId = optFirstNonBlank(obj, "distributorId", "distributor_id")
+        val distributorPassword = optFirstNonBlank(obj, "distributorPassword", "distributor_password")
+        val docsObj = obj.optJSONObject("documents") ?: obj.optJSONObject("kycDocuments")
+        val documents = DistributorApplicationDocuments(
+            aadhaarUrl = optDocUrl(docsObj, obj, "aadhaarUrl", "aadhaar_url", "aadhaar"),
+            panUrl = optDocUrl(docsObj, obj, "panUrl", "pan_url", "pan"),
+            voterUrl = optDocUrl(docsObj, obj, "voterUrl", "voter_url", "voter", "voterIdUrl"),
+            educationUrl = optDocUrl(docsObj, obj, "educationUrl", "education_url", "education")
+        )
+        val createdAtMs = parseRtdbTimestampMillis(obj, "createdAt", "created_at", "submittedAt", "timestamp")
+        val updatedAtMs = parseRtdbTimestampMillis(obj, "updatedAt", "updated_at")
+        return DistributorApplication(
+            id = key,
+            referenceNumber = referenceNumber,
+            fullName = fullName.ifBlank { "Unnamed Applicant" },
+            phone = phone,
+            email = email,
+            cityArea = combinedLocation,
+            experience = experience,
+            status = DistributorApplication.normalizeStatus(rawStatus),
+            rawStatusPresent = rawStatus.isNotBlank(),
+            kycStatus = kycStatus,
+            distributorId = distributorId,
+            distributorPassword = distributorPassword,
+            documents = documents,
+            createdAtMillis = createdAtMs,
+            updatedAtMillis = updatedAtMs,
+            existsInApplicationsNode = fromAppsNode,
+            existsInStatusNode = fromStatusNode,
+            statusNodeKey = if (fromStatusNode) key else referenceNumber
+        )
+    }
+
+    private fun optFirstNonBlank(obj: JSONObject, vararg keys: String): String {
+        for (k in keys) {
+            if (obj.has(k) && !obj.isNull(k)) {
+                val value = obj.optString(k, "").trim()
+                if (value.isNotBlank() && !value.equals("null", ignoreCase = true)) {
+                    return value
+                }
+            }
+        }
+        return ""
+    }
+
+    private fun optDocUrl(docsObj: JSONObject?, rootObj: JSONObject, vararg keys: String): String {
+        if (docsObj != null) {
+            val nested = optFirstNonBlank(docsObj, *keys)
+            if (nested.isNotBlank()) return nested
+        }
+        return optFirstNonBlank(rootObj, *keys)
+    }
+
+    private fun parseRtdbTimestampMillis(obj: JSONObject, vararg keys: String): Long {
+        for (k in keys) {
+            if (!obj.has(k) || obj.isNull(k)) continue
+            val raw = obj.opt(k)
+            val parsed = when (raw) {
+                is Number -> raw.toLong()
+                is String -> raw.toLongOrNull() ?: 0L
+                else -> 0L
+            }
+            if (parsed > 0L) {
+                // Convert seconds timestamps to milliseconds if needed
+                return if (parsed < 10_000_000_000L) parsed * 1000L else parsed
+            }
+        }
+        return 0L
+    }
+
     companion object {
         const val DEFAULT_RTDB_URL =
             "https://hepi-terabel-default-rtdb.asia-southeast1.firebasedatabase.app"

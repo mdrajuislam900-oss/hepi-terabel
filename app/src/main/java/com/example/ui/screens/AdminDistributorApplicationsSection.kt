@@ -152,7 +152,7 @@ fun AdminDistributorApplicationsContent(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Live Firestore · distributor_applications",
+                        text = "Live RTDB · distributor_applications / distributor_status",
                         style = MaterialTheme.typography.labelSmall,
                         color = SurfaceCard.copy(alpha = 0.72f)
                     )
@@ -163,7 +163,7 @@ fun AdminDistributorApplicationsContent(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Reconnect Firestore stream",
+                        contentDescription = "Refresh applications from Firebase RTDB",
                         tint = BrandYellow
                     )
                 }
@@ -182,7 +182,7 @@ fun AdminDistributorApplicationsContent(
                     ) {
                         CircularProgressIndicator(color = BrandBlack)
                         Text(
-                            text = "Loading live applications from Firestore…",
+                            text = "Loading live applications from Firebase RTDB…",
                             style = MaterialTheme.typography.bodyMedium,
                             color = BrandMuted
                         )
@@ -337,7 +337,7 @@ fun AdminDistributorApplicationsContent(
                                 color = BrandBlack
                             )
                             Text(
-                                text = "New submissions to Firestore 'distributor_applications' will appear here live.",
+                                text = "New submissions in Firebase RTDB 'distributor_applications' / 'distributor_status' will appear here live.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = BrandMuted,
                                 textAlign = TextAlign.Center
@@ -909,7 +909,7 @@ private fun DistributorApplicationCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Updating status in Firestore…",
+                        text = "Updating status in Firebase RTDB…",
                         style = MaterialTheme.typography.labelMedium,
                         color = BrandMuted
                     )

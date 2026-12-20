@@ -115,8 +115,8 @@ dependencies {
   // implementation(libs.coil.compose)
   implementation(libs.converter.moshi)
   implementation(libs.firebase.ai)
-  // Cloud Firestore for Distributor Applications (same hepi-terabel Firebase project)
-  implementation(libs.firebase.firestore)
+  // Uncomment to use Firestore:
+  // implementation(libs.firebase.firestore)
 
   // Firebase Auth for real Phone Number OTP verification
   implementation(libs.firebase.auth)

@@ -602,6 +602,136 @@ private fun AdminOverviewContent(
                 commissionPercent = commissionPercent
             )
 
+            // Prominent Primary Admin Controls right below Commission Earned
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    onClick = { onNavigateTab(AdminTab.DISTRIBUTOR_APPS) },
+                    shape = RoundedCornerShape(18.dp),
+                    color = BrandYellow,
+                    shadowElevation = 3.dp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(84.dp)
+                        .border(1.5.dp, BrandBlack, RoundedCornerShape(18.dp))
+                        .testTag("admin_hero_distributor_apps_button")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(BrandBlack),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AssignmentInd,
+                                    contentDescription = "Distributor Applications",
+                                    tint = BrandYellow,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            if (pendingDistributorAppsCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = BrandBlack
+                                ) {
+                                    Text(
+                                        text = "$pendingDistributorAppsCount",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = BrandYellow,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Distributor Applications",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = BrandBlack,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = { onNavigateTab(AdminTab.APP_UPDATES) },
+                    shape = RoundedCornerShape(18.dp),
+                    color = BrandBlack,
+                    shadowElevation = 3.dp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(84.dp)
+                        .border(1.5.dp, BrandYellow, RoundedCornerShape(18.dp))
+                        .testTag("admin_hero_app_updates_button")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(BrandYellow),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = "App Update Settings",
+                                    tint = BrandBlack,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            if (latestUpdateConfig != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = BrandYellow.copy(alpha = 0.2f)
+                                ) {
+                                    Text(
+                                        text = "v${latestUpdateConfig.versionName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = BrandYellow,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "App Update Settings",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = BrandYellow,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
             // Quick Management Shortcuts
             Text(
                 text = "Quick Controls",
@@ -648,26 +778,6 @@ private fun AdminOverviewContent(
                 },
                 icon = Icons.Rounded.Storefront,
                 onClick = onOpenDistributors
-            )
-            QuickNavCard(
-                title = if (pendingDistributorAppsCount > 0) {
-                    "Distributor Applications ($pendingDistributorAppsCount pending)"
-                } else {
-                    "Distributor Applications"
-                },
-                subtitle = "Live Firestore applications · Call, Approve or Reject",
-                icon = Icons.Rounded.AssignmentInd,
-                onClick = { onNavigateTab(AdminTab.DISTRIBUTOR_APPS) }
-            )
-            QuickNavCard(
-                title = "App Update Settings",
-                subtitle = if (latestUpdateConfig != null) {
-                    "Latest: v${latestUpdateConfig.versionName} (code ${latestUpdateConfig.versionCode})${if (latestUpdateConfig.forceUpdate) " · Force" else ""}"
-                } else {
-                    "Manage versionCode, APK download URL & release notes"
-                },
-                icon = Icons.Rounded.SystemUpdate,
-                onClick = { onNavigateTab(AdminTab.APP_UPDATES) }
             )
             QuickNavCard(
                 title = "All Rides Monitor",

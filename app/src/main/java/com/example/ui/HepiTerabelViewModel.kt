@@ -424,7 +424,7 @@ class HepiTerabelViewModel(
     private val _isSavingUpdateConfig = MutableStateFlow(false)
     val isSavingUpdateConfig: StateFlow<Boolean> = _isSavingUpdateConfig
 
-    // Cloud Firestore Distributor Applications (live listener scoped to Admin Panel)
+    // Firebase RTDB Distributor Applications (live polling scoped to Admin Panel)
     private val distributorApplicationsRepo = DistributorApplicationsRepository()
     private val _distributorApplicationsState = MutableStateFlow<DistributorApplicationsState>(
         DistributorApplicationsState.Loading
@@ -868,7 +868,7 @@ class HepiTerabelViewModel(
         }
     }
 
-    // --- Cloud Firestore Distributor Applications (Admin Only) ---
+    // --- Firebase RTDB Distributor Applications (Admin Only) ---
     fun startObservingDistributorApplications(forceRestart: Boolean = false) {
         if (!forceRestart && distributorAppsJob?.isActive == true) return
         distributorAppsJob?.cancel()
@@ -893,7 +893,10 @@ class HepiTerabelViewModel(
             val result = distributorApplicationsRepo.updateApplicationStatus(applicationId, normalized)
             _updatingApplicationIds.value = _updatingApplicationIds.value - applicationId
             result
-                .onSuccess { emitMessage("Application marked as $normalized") }
+                .onSuccess {
+                    startObservingDistributorApplications(forceRestart = true)
+                    emitMessage("Application marked as $normalized")
+                }
                 .onFailure { err ->
                     emitMessage(err.localizedMessage ?: "Failed to update application status")
                 }
@@ -928,6 +931,7 @@ class HepiTerabelViewModel(
             result
                 .onSuccess {
                     onError(null)
+                    startObservingDistributorApplications(forceRestart = true)
                     emitMessage("Account verified & activated ($cleanDistId)")
                 }
                 .onFailure { err ->
