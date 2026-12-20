@@ -13,6 +13,7 @@ import com.example.data.local.ReportEntity
 import com.example.data.local.RideEntity
 import com.example.data.local.UserEntity
 import com.example.data.local.WithdrawalEntity
+import com.example.data.model.AppUpdateConfig
 import com.example.data.model.DEFAULT_ADMIN_UPI_ID
 import com.example.data.model.DEFAULT_COMMISSION_PERCENT
 import com.example.data.model.DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT
@@ -220,6 +221,10 @@ interface RideRepository {
     // In-App Masked Quick Chat (rides/{rideId}/messages)
     suspend fun fetchRideMessages(rideId: String): List<RideChatMessage>?
     suspend fun sendRideMessage(rideId: String, senderRole: String, text: String): RideChatMessage
+
+    // Automatic In-App Update Config (/app_config/latest_update)
+    suspend fun fetchLatestUpdateConfig(): FetchResult<AppUpdateConfig?>
+    suspend fun saveLatestUpdateConfig(config: AppUpdateConfig): FetchResult<Unit>
 }
 
 class LocalRoomRideRepository(
@@ -1997,6 +2002,15 @@ class LocalRoomRideRepository(
             handleWriteResult(rtdbClient.putRideMessage(rideId, msg))
         }
         return msg
+    }
+
+    override suspend fun fetchLatestUpdateConfig(): FetchResult<AppUpdateConfig?> =
+        rtdbClient.fetchLatestUpdateConfig()
+
+    override suspend fun saveLatestUpdateConfig(config: AppUpdateConfig): FetchResult<Unit> {
+        val result = rtdbClient.putLatestUpdateConfig(config)
+        handleWriteResult(result)
+        return result
     }
 
     companion object {

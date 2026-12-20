@@ -7,6 +7,8 @@ val BrandYellow = Color(0xFFFACC15)
 val BrandYellowDeep = Color(0xFFEAB308)
 val BrandYellowSoft = Color(0xFFFEF9C3)
 val BrandYellowBorder = Color(0xFFFDE047)
+val UpdateDialogYellow = Color(0xFFFFD600)
+val UpdateDialogBlack = Color(0xFF111111)
 
 val BrandBlack = Color(0xFF111827)
 val BrandBlackElevated = Color(0xFF1F2937)

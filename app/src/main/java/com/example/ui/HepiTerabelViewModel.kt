@@ -13,7 +13,9 @@ import com.example.data.local.DistributorWithdrawalEntity
 import com.example.data.local.ReportEntity
 import com.example.data.local.RideEntity
 import com.example.data.local.UserEntity
+import com.example.BuildConfig
 import com.example.data.local.WithdrawalEntity
+import com.example.data.model.AppUpdateConfig
 import com.example.data.model.CaptainWalletBreakdown
 import com.example.data.model.DEFAULT_ADMIN_UPI_ID
 import com.example.data.model.DEFAULT_COMMISSION_PERCENT
@@ -37,7 +39,11 @@ import com.example.data.model.haversineDistanceKm
 import com.example.data.model.resolveLandmark
 import com.example.data.model.roundToTwoDecimals
 import com.example.data.remote.CloudSyncState
+import com.example.data.remote.DistributorApplication
+import com.example.data.remote.DistributorApplicationsRepository
+import com.example.data.remote.DistributorApplicationsState
 import com.example.data.remote.EmailAuthResult
+import com.example.data.remote.FetchResult
 import com.example.data.remote.FirebaseEmailAuthManager
 import com.example.data.remote.NominatimGeocodingClient
 import com.example.data.repository.DistributorAuthResult
@@ -70,7 +76,9 @@ enum class AdminTab {
     KYC,
     CAPTAINS,
     RIDES,
-    REPORTS
+    REPORTS,
+    DISTRIBUTOR_APPS,
+    APP_UPDATES
 }
 
 enum class AdminKycFilter(val label: String) {
@@ -408,7 +416,28 @@ class HepiTerabelViewModel(
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages = _messages.asSharedFlow()
 
+    // Automatic In-App Update Config (/app_config/latest_update)
+    private val _latestUpdateConfig = MutableStateFlow<AppUpdateConfig?>(null)
+    val latestUpdateConfig: StateFlow<AppUpdateConfig?> = _latestUpdateConfig
+    private val _isUpdateDialogDismissed = MutableStateFlow(false)
+    val isUpdateDialogDismissed: StateFlow<Boolean> = _isUpdateDialogDismissed
+    private val _isSavingUpdateConfig = MutableStateFlow(false)
+    val isSavingUpdateConfig: StateFlow<Boolean> = _isSavingUpdateConfig
+
+    // Cloud Firestore Distributor Applications (live listener scoped to Admin Panel)
+    private val distributorApplicationsRepo = DistributorApplicationsRepository()
+    private val _distributorApplicationsState = MutableStateFlow<DistributorApplicationsState>(
+        DistributorApplicationsState.Loading
+    )
+    val distributorApplicationsState: StateFlow<DistributorApplicationsState> = _distributorApplicationsState
+    private val _updatingApplicationIds = MutableStateFlow<Set<String>>(emptySet())
+    val updatingApplicationIds: StateFlow<Set<String>> = _updatingApplicationIds
+    private var distributorAppsJob: Job? = null
+
     init {
+        viewModelScope.launch {
+            checkForAppUpdate()
+        }
         viewModelScope.launch {
             repository.ensureDefaultsSeeded()
             // Live two-way Firebase Realtime Database polling every 2.5s
@@ -761,6 +790,119 @@ class HepiTerabelViewModel(
 
     fun selectAdminCaptainsSubTab(subTab: AdminCaptainsSubTab) {
         _adminCaptainsSubTab.value = subTab
+    }
+
+    // --- Automatic In-App Update Config (/app_config/latest_update) ---
+    fun checkForAppUpdate(notifyIfUpToDate: Boolean = false) {
+        viewModelScope.launch {
+            when (val result = repository.fetchLatestUpdateConfig()) {
+                is FetchResult.Success -> {
+                    val config = result.data
+                    _latestUpdateConfig.value = config
+                    if (config != null && config.forceUpdate) {
+                        _isUpdateDialogDismissed.value = false
+                    }
+                    if (notifyIfUpToDate) {
+                        if (config == null) {
+                            emitMessage("No update config found yet at /app_config/latest_update")
+                        } else if (config.versionCode > BuildConfig.VERSION_CODE) {
+                            emitMessage("Update v${config.versionName} (code ${config.versionCode}) is live")
+                        } else {
+                            emitMessage("Config loaded: v${config.versionName} (code ${config.versionCode})")
+                        }
+                    }
+                }
+                is FetchResult.PermissionDenied -> {
+                    if (notifyIfUpToDate) emitMessage("RTDB permission denied reading /app_config/latest_update")
+                }
+                is FetchResult.Failure -> {
+                    if (notifyIfUpToDate) emitMessage("Could not load update config: ${result.message}")
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        val current = _latestUpdateConfig.value
+        if (current?.forceUpdate == true) return
+        _isUpdateDialogDismissed.value = true
+    }
+
+    fun saveAppUpdateConfig(
+        versionCode: Int,
+        versionName: String,
+        updateUrl: String,
+        releaseNotes: String,
+        forceUpdate: Boolean,
+        onError: (String?) -> Unit
+    ) {
+        if (_isSavingUpdateConfig.value) return
+        _isSavingUpdateConfig.value = true
+        val config = AppUpdateConfig(
+            versionCode = versionCode,
+            versionName = versionName.trim(),
+            updateUrl = updateUrl.trim(),
+            releaseNotes = releaseNotes.trim(),
+            forceUpdate = forceUpdate,
+            updatedAt = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            val result = repository.saveLatestUpdateConfig(config)
+            _isSavingUpdateConfig.value = false
+            when (result) {
+                is FetchResult.Success -> {
+                    _latestUpdateConfig.value = config
+                    if (config.versionCode > BuildConfig.VERSION_CODE) {
+                        _isUpdateDialogDismissed.value = false
+                    }
+                    onError(null)
+                    emitMessage("Saved update config v${config.versionName} (code ${config.versionCode})")
+                }
+                is FetchResult.PermissionDenied -> {
+                    onError("Firebase RTDB denied write to /app_config/latest_update.")
+                }
+                is FetchResult.Failure -> {
+                    onError("Failed to save: ${result.message}")
+                }
+            }
+        }
+    }
+
+    // --- Cloud Firestore Distributor Applications (Admin Only) ---
+    fun startObservingDistributorApplications(forceRestart: Boolean = false) {
+        if (!forceRestart && distributorAppsJob?.isActive == true) return
+        distributorAppsJob?.cancel()
+        distributorAppsJob = viewModelScope.launch {
+            distributorApplicationsRepo.observeApplications().collect { state ->
+                _distributorApplicationsState.value = state
+            }
+        }
+    }
+
+    fun stopObservingDistributorApplications() {
+        distributorAppsJob?.cancel()
+        distributorAppsJob = null
+        _distributorApplicationsState.value = DistributorApplicationsState.Loading
+    }
+
+    fun updateDistributorApplicationStatus(applicationId: String, newStatus: String) {
+        val normalized = DistributorApplication.normalizeStatus(newStatus)
+        if (_updatingApplicationIds.value.contains(applicationId)) return
+        _updatingApplicationIds.value = _updatingApplicationIds.value + applicationId
+        viewModelScope.launch {
+            val result = distributorApplicationsRepo.updateApplicationStatus(applicationId, normalized)
+            _updatingApplicationIds.value = _updatingApplicationIds.value - applicationId
+            result
+                .onSuccess { emitMessage("Application marked as $normalized") }
+                .onFailure { err ->
+                    emitMessage(err.localizedMessage ?: "Failed to update application status")
+                }
+        }
+    }
+
+    override fun onCleared() {
+        stopObservingDistributorApplications()
+        super.onCleared()
     }
 
     fun openAdminDistributors() {

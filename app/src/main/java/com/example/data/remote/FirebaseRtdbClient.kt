@@ -10,10 +10,12 @@ import com.example.data.local.ReportEntity
 import com.example.data.local.RideEntity
 import com.example.data.local.UserEntity
 import com.example.data.local.WithdrawalEntity
+import com.example.data.model.AppUpdateConfig
 import com.example.data.model.DEFAULT_ADMIN_UPI_ID
 import com.example.data.model.DEFAULT_COMMISSION_PERCENT
 import com.example.data.model.DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT
 import com.example.data.model.DEFAULT_MERCHANT_NAME
+import com.example.data.model.DEFAULT_UPDATE_APK_URL
 import com.example.data.model.PaymentMethod
 import com.example.data.model.RideChatMessage
 import com.example.data.model.RideStatus
@@ -328,6 +330,54 @@ class FirebaseRtdbClient(
 
     suspend fun putWithdrawal(withdrawal: WithdrawalEntity): FetchResult<Unit> =
         putJson("withdrawals/${withdrawal.id}", withdrawal.toJson())
+
+    suspend fun fetchLatestUpdateConfig(): FetchResult<AppUpdateConfig?> =
+        withContext(Dispatchers.IO) {
+            try {
+                when (val result = getJson("app_config/latest_update")) {
+                    is FetchResult.Success -> {
+                        val obj = result.data ?: return@withContext FetchResult.Success(null)
+                        val versionCode = obj.optInt("versionCode", 1)
+                        val versionName = obj.optString("versionName", "1.0").ifBlank { "1.0" }
+                        val updateUrl = obj.optString("updateUrl", DEFAULT_UPDATE_APK_URL)
+                            .ifBlank { DEFAULT_UPDATE_APK_URL }
+                        val releaseNotes = obj.optString("releaseNotes", "New features and bug fixes")
+                            .ifBlank { "New features and bug fixes" }
+                        val forceUpdate = obj.optBoolean("forceUpdate", false)
+                        val updatedAt = obj.optLong("updatedAt", 0L)
+                        FetchResult.Success(
+                            AppUpdateConfig(
+                                versionCode = versionCode,
+                                versionName = versionName,
+                                updateUrl = updateUrl,
+                                releaseNotes = releaseNotes,
+                                forceUpdate = forceUpdate,
+                                updatedAt = updatedAt
+                            )
+                        )
+                    }
+                    is FetchResult.PermissionDenied -> result
+                    is FetchResult.Failure -> result
+                }
+            } catch (e: IOException) {
+                FetchResult.Failure(e.message ?: "Network error")
+            } catch (e: Exception) {
+                FetchResult.Failure(e.message ?: "Parse error")
+            }
+        }
+
+    suspend fun putLatestUpdateConfig(config: AppUpdateConfig): FetchResult<Unit> =
+        putJson(
+            "app_config/latest_update",
+            JSONObject().apply {
+                put("versionCode", config.versionCode)
+                put("versionName", config.versionName)
+                put("updateUrl", config.updateUrl)
+                put("releaseNotes", config.releaseNotes)
+                put("forceUpdate", config.forceUpdate)
+                put("updatedAt", config.updatedAt)
+            }
+        )
 
     suspend fun fetchDistributors(): FetchResult<List<DistributorEntity>> =
         withContext(Dispatchers.IO) {

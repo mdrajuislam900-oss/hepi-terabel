@@ -88,6 +88,7 @@ import com.example.ui.theme.BrandYellow
 import com.example.ui.theme.HepiTerabelTheme
 import com.example.data.local.RideEntity
 import com.example.data.model.RideStatus
+import com.example.ui.components.InAppUpdateDialog
 import com.example.ui.components.RideQuickChatSheet
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfacePage
@@ -182,6 +183,11 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
     val activeRideMessages by viewModel.activeRideMessages.collectAsStateWithLifecycle()
     val isChatSheetOpen by viewModel.isChatSheetOpen.collectAsStateWithLifecycle()
     val unreadChatCount by viewModel.unreadChatCount.collectAsStateWithLifecycle()
+    val latestUpdateConfig by viewModel.latestUpdateConfig.collectAsStateWithLifecycle()
+    val isUpdateDialogDismissed by viewModel.isUpdateDialogDismissed.collectAsStateWithLifecycle()
+    val isSavingUpdateConfig by viewModel.isSavingUpdateConfig.collectAsStateWithLifecycle()
+    val distributorApplicationsState by viewModel.distributorApplicationsState.collectAsStateWithLifecycle()
+    val updatingApplicationIds by viewModel.updatingApplicationIds.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingCallIntent by remember { mutableStateOf<android.content.Intent?>(null) }
 
@@ -243,10 +249,30 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
         }
     }
 
+    LaunchedEffect(uiState.currentUser?.role) {
+        if (uiState.currentUser?.userRole() == UserRole.ADMIN) {
+            viewModel.startObservingDistributorApplications()
+        } else {
+            viewModel.stopObservingDistributorApplications()
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.messages.collect { message ->
             snackbarHostState.showSnackbar(message)
         }
+    }
+
+    val activeUpdate = latestUpdateConfig
+    if (activeUpdate != null &&
+        activeUpdate.versionCode > BuildConfig.VERSION_CODE &&
+        (activeUpdate.forceUpdate || !isUpdateDialogDismissed)
+    ) {
+        InAppUpdateDialog(
+            config = activeUpdate,
+            onLater = viewModel::dismissUpdateDialog,
+            onOpenUrlError = viewModel::notifyMessage
+        )
     }
 
     if (!uiState.isInitialized) {
@@ -465,7 +491,15 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                     onRideFilterSelect = viewModel::selectAdminRideFilter,
                     onCancelRide = viewModel::adminCancelRide,
                     onSyncNow = viewModel::syncNow,
-                    onLogout = viewModel::logout
+                    onLogout = viewModel::logout,
+                    latestUpdateConfig = latestUpdateConfig,
+                    isSavingUpdateConfig = isSavingUpdateConfig,
+                    onRefreshUpdateConfig = { viewModel.checkForAppUpdate(notifyIfUpToDate = true) },
+                    onSaveUpdateConfig = viewModel::saveAppUpdateConfig,
+                    distributorApplicationsState = distributorApplicationsState,
+                    updatingApplicationIds = updatingApplicationIds,
+                    onUpdateApplicationStatus = viewModel::updateDistributorApplicationStatus,
+                    onRetryApplications = { viewModel.startObservingDistributorApplications(forceRestart = true) }
                 )
             }
         }

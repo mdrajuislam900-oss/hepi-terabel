@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.AssignmentInd
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SportsMotorsports
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.SupportAgent
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
@@ -85,6 +87,7 @@ import com.example.data.local.ReportEntity
 import com.example.data.local.RideEntity
 import com.example.data.local.UserEntity
 import com.example.data.local.WithdrawalEntity
+import com.example.data.model.AppUpdateConfig
 import com.example.data.model.CaptainWalletBreakdown
 import com.example.data.model.FareRate
 import com.example.data.model.PaymentMethod
@@ -93,6 +96,8 @@ import com.example.data.model.UserRole
 import com.example.data.model.VehicleType
 import com.example.data.remote.CloudSyncState
 import com.example.data.remote.CloudSyncStatus
+import com.example.data.remote.DistributorApplication
+import com.example.data.remote.DistributorApplicationsState
 import com.example.ui.AdminCaptainsSubTab
 import com.example.ui.AdminKycFilter
 import com.example.ui.AdminOverviewStats
@@ -169,6 +174,14 @@ fun AdminDashboardScreen(
     onCancelRide: (String) -> Unit,
     onSyncNow: () -> Unit,
     onLogout: () -> Unit,
+    latestUpdateConfig: AppUpdateConfig? = null,
+    isSavingUpdateConfig: Boolean = false,
+    onRefreshUpdateConfig: () -> Unit = {},
+    onSaveUpdateConfig: (Int, String, String, String, Boolean, (String?) -> Unit) -> Unit = { _, _, _, _, _, _ -> },
+    distributorApplicationsState: DistributorApplicationsState = DistributorApplicationsState.Loading,
+    updatingApplicationIds: Set<String> = emptySet(),
+    onUpdateApplicationStatus: (String, String) -> Unit = { _, _ -> },
+    onRetryApplications: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showLogoutDialog by remember { mutableStateOf(false) }
@@ -182,6 +195,10 @@ fun AdminDashboardScreen(
             pendingKycCount = allKycs.values.count { it.kycStatus == CaptainKycEntity.STATUS_PENDING },
             distributorsCount = allDistributors.size,
             pendingDistributorWithdrawalsCount = stats.pendingDistributorWithdrawalsCount,
+            pendingDistributorAppsCount = (distributorApplicationsState as? DistributorApplicationsState.Success)
+                ?.applications
+                ?.count { it.status == DistributorApplication.STATUS_PENDING } ?: 0,
+            latestUpdateConfig = latestUpdateConfig,
             cloudSyncState = cloudSyncState,
             onNavigateTab = onSelectAdminTab,
             onOpenWithdrawals = onOpenWithdrawals,
@@ -253,6 +270,24 @@ fun AdminDashboardScreen(
             reports = adminReports,
             stats = stats,
             onMarkResolved = onMarkReportResolved,
+            modifier = modifier
+        )
+
+        AdminTab.DISTRIBUTOR_APPS -> AdminDistributorApplicationsContent(
+            state = distributorApplicationsState,
+            updatingApplicationIds = updatingApplicationIds,
+            onUpdateStatus = onUpdateApplicationStatus,
+            onRetry = onRetryApplications,
+            onBack = { onSelectAdminTab(AdminTab.OVERVIEW) },
+            modifier = modifier
+        )
+
+        AdminTab.APP_UPDATES -> AdminAppUpdateSettingsContent(
+            currentConfig = latestUpdateConfig,
+            isSaving = isSavingUpdateConfig,
+            onRefresh = onRefreshUpdateConfig,
+            onSave = onSaveUpdateConfig,
+            onBack = { onSelectAdminTab(AdminTab.OVERVIEW) },
             modifier = modifier
         )
     }
@@ -338,6 +373,8 @@ private fun AdminOverviewContent(
     pendingKycCount: Int,
     distributorsCount: Int,
     pendingDistributorWithdrawalsCount: Int,
+    pendingDistributorAppsCount: Int,
+    latestUpdateConfig: AppUpdateConfig?,
     cloudSyncState: CloudSyncState,
     onNavigateTab: (AdminTab) -> Unit,
     onOpenWithdrawals: () -> Unit,
@@ -609,6 +646,26 @@ private fun AdminOverviewContent(
                 },
                 icon = Icons.Rounded.Storefront,
                 onClick = onOpenDistributors
+            )
+            QuickNavCard(
+                title = if (pendingDistributorAppsCount > 0) {
+                    "Distributor Applications ($pendingDistributorAppsCount pending)"
+                } else {
+                    "Distributor Applications"
+                },
+                subtitle = "Live Firestore applications · Call, Approve or Reject",
+                icon = Icons.Rounded.AssignmentInd,
+                onClick = { onNavigateTab(AdminTab.DISTRIBUTOR_APPS) }
+            )
+            QuickNavCard(
+                title = "App Update Settings",
+                subtitle = if (latestUpdateConfig != null) {
+                    "Latest: v${latestUpdateConfig.versionName} (code ${latestUpdateConfig.versionCode})${if (latestUpdateConfig.forceUpdate) " · Force" else ""}"
+                } else {
+                    "Manage versionCode, APK download URL & release notes"
+                },
+                icon = Icons.Rounded.SystemUpdate,
+                onClick = { onNavigateTab(AdminTab.APP_UPDATES) }
             )
             QuickNavCard(
                 title = "All Rides Monitor",

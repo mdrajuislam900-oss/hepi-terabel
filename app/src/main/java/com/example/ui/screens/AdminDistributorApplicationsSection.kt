@@ -1,0 +1,809 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AssignmentInd
+import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.BusinessCenter
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.remote.DistributorApplication
+import com.example.data.remote.DistributorApplicationsState
+import com.example.ui.components.formatTimestamp
+import com.example.ui.theme.BrandBlack
+import com.example.ui.theme.BrandMuted
+import com.example.ui.theme.BrandYellow
+import com.example.ui.theme.BrandYellowSoft
+import com.example.ui.theme.OutlineLight
+import com.example.ui.theme.StatusAmber
+import com.example.ui.theme.StatusAmberSoft
+import com.example.ui.theme.StatusGreen
+import com.example.ui.theme.StatusGreenSoft
+import com.example.ui.theme.StatusRed
+import com.example.ui.theme.StatusRedSoft
+import com.example.ui.theme.SurfaceCard
+import com.example.ui.theme.SurfacePage
+import com.example.ui.theme.SurfaceVariantLight
+
+private enum class ApplicationFilter(val label: String) {
+    ALL("All"),
+    PENDING("Pending"),
+    APPROVED("Approved"),
+    REJECTED("Rejected")
+}
+
+@Composable
+fun AdminDistributorApplicationsContent(
+    state: DistributorApplicationsState,
+    updatingApplicationIds: Set<String>,
+    onUpdateStatus: (applicationId: String, newStatus: String) -> Unit,
+    onRetry: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var selectedFilter by remember { mutableStateOf(ApplicationFilter.ALL) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(SurfacePage)
+    ) {
+        // Header
+        Surface(
+            color = BrandBlack,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("admin_dist_apps_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back to Admin Overview",
+                        tint = BrandYellow
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Distributor Applications",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = BrandYellow,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Live Firestore · distributor_applications",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SurfaceCard.copy(alpha = 0.72f)
+                    )
+                }
+                IconButton(
+                    onClick = onRetry,
+                    modifier = Modifier.testTag("admin_dist_apps_refresh_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Reconnect Firestore stream",
+                        tint = BrandYellow
+                    )
+                }
+            }
+        }
+
+        when (state) {
+            is DistributorApplicationsState.Loading -> {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(color = BrandBlack)
+                        Text(
+                            text = "Loading live applications from Firestore…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = BrandMuted
+                        )
+                    }
+                }
+            }
+
+            is DistributorApplicationsState.Error -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = StatusRedSoft,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = "Error",
+                                tint = StatusRed,
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Text(
+                                text = "Could Not Load Applications",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = BrandBlack
+                            )
+                            Text(
+                                text = state.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = BrandBlack.copy(alpha = 0.8f),
+                                textAlign = TextAlign.Center
+                            )
+                            Button(
+                                onClick = onRetry,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = BrandBlack,
+                                    contentColor = BrandYellow
+                                ),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("admin_dist_apps_retry_button")
+                            ) {
+                                Text("Retry", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            is DistributorApplicationsState.Success -> {
+                val allApps = state.applications
+                val pendingCount = allApps.count { it.status == DistributorApplication.STATUS_PENDING }
+                val approvedCount = allApps.count { it.status == DistributorApplication.STATUS_APPROVED }
+                val rejectedCount = allApps.count { it.status == DistributorApplication.STATUS_REJECTED }
+
+                val filteredApps = when (selectedFilter) {
+                    ApplicationFilter.ALL -> allApps
+                    ApplicationFilter.PENDING -> allApps.filter { it.status == DistributorApplication.STATUS_PENDING }
+                    ApplicationFilter.APPROVED -> allApps.filter { it.status == DistributorApplication.STATUS_APPROVED }
+                    ApplicationFilter.REJECTED -> allApps.filter { it.status == DistributorApplication.STATUS_REJECTED }
+                }
+
+                // Filter Chip Row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ApplicationFilter.entries.forEach { filter ->
+                        val count = when (filter) {
+                            ApplicationFilter.ALL -> allApps.size
+                            ApplicationFilter.PENDING -> pendingCount
+                            ApplicationFilter.APPROVED -> approvedCount
+                            ApplicationFilter.REJECTED -> rejectedCount
+                        }
+                        val isSelected = selectedFilter == filter
+                        Surface(
+                            onClick = { selectedFilter = filter },
+                            shape = RoundedCornerShape(50),
+                            color = if (isSelected) BrandBlack else SurfaceCard,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isSelected) BrandYellow else OutlineLight,
+                                    shape = RoundedCornerShape(50)
+                                )
+                                .testTag("admin_dist_app_filter_${filter.name.lowercase()}")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            ) {
+                                Text(
+                                    text = "${filter.label} ($count)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isSelected) BrandYellow else BrandBlack,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (filteredApps.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(BrandYellowSoft),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AssignmentInd,
+                                    contentDescription = null,
+                                    tint = BrandBlack,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+                            Text(
+                                text = if (allApps.isEmpty()) {
+                                    "No Distributor Applications Yet"
+                                } else {
+                                    "No ${selectedFilter.label} Applications"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = BrandBlack
+                            )
+                            Text(
+                                text = "New submissions to Firestore 'distributor_applications' will appear here live.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = BrandMuted,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            bottom = 24.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(filteredApps, key = { it.id }) { app ->
+                            DistributorApplicationCard(
+                                application = app,
+                                isUpdating = updatingApplicationIds.contains(app.id),
+                                onUpdateStatus = { newStatus ->
+                                    onUpdateStatus(app.id, newStatus)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DistributorApplicationCard(
+    application: DistributorApplication,
+    isUpdating: Boolean,
+    onUpdateStatus: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val (statusBg, statusFg) = when (application.status) {
+        DistributorApplication.STATUS_APPROVED -> StatusGreenSoft to StatusGreen
+        DistributorApplication.STATUS_REJECTED -> StatusRedSoft to StatusRed
+        else -> StatusAmberSoft to StatusAmber
+    }
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = SurfaceCard,
+        shadowElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = if (application.status == DistributorApplication.STATUS_PENDING) 1.5.dp else 1.dp,
+                color = if (application.status == DistributorApplication.STATUS_PENDING) BrandYellow else OutlineLight,
+                shape = RoundedCornerShape(20.dp)
+            )
+            .testTag("distributor_application_card_${application.id}")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Top Row: Avatar + Name + Status Pill
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(BrandBlack),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = application.fullName.take(1).uppercase(),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = BrandYellow
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = application.fullName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = BrandBlack,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (application.referenceNumber.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = BrandYellowSoft,
+                            modifier = Modifier.testTag("dist_app_ref_${application.id}")
+                        ) {
+                            Text(
+                                text = "Ref: ${application.referenceNumber}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = BrandBlack,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (application.createdAtMillis > 0L) {
+                        Text(
+                            text = formatTimestamp(application.createdAtMillis),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandMuted
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = statusBg
+                ) {
+                    Text(
+                        text = application.status,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = statusFg,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            // Phone + Direct Call button
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = SurfaceVariantLight,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Phone,
+                        contentDescription = null,
+                        tint = BrandBlack,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = application.phone.ifBlank { "No phone provided" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = BrandBlack,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (application.phone.isNotBlank()) {
+                        Button(
+                            onClick = {
+                                val dialIntent = Intent(
+                                    Intent.ACTION_DIAL,
+                                    Uri.parse("tel:${application.phone.trim()}")
+                                ).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                runCatching { context.startActivity(dialIntent) }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BrandYellow,
+                                contentColor = BrandBlack
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("dist_app_call_${application.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Call,
+                                contentDescription = "Call ${application.fullName}",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Call",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Details rows
+            if (application.email.isNotBlank()) {
+                ApplicationInfoRow(
+                    icon = Icons.Rounded.Email,
+                    label = "Email",
+                    value = application.email
+                )
+            }
+            if (application.cityArea.isNotBlank()) {
+                ApplicationInfoRow(
+                    icon = Icons.Rounded.LocationOn,
+                    label = "City / District / Area",
+                    value = application.cityArea
+                )
+            }
+            if (application.experience.isNotBlank()) {
+                ApplicationInfoRow(
+                    icon = Icons.Rounded.BusinessCenter,
+                    label = "Experience / Business",
+                    value = application.experience
+                )
+            }
+
+            // KYC Documents section
+            if (application.documents.hasAnyDocument()) {
+                val docEntries = buildList {
+                    if (application.documents.aadhaarUrl.isNotBlank()) {
+                        add(Triple("View Aadhaar", application.documents.aadhaarUrl, "aadhaar"))
+                    }
+                    if (application.documents.panUrl.isNotBlank()) {
+                        add(Triple("View PAN", application.documents.panUrl, "pan"))
+                    }
+                    if (application.documents.voterUrl.isNotBlank()) {
+                        add(Triple("View Voter ID", application.documents.voterUrl, "voter"))
+                    }
+                    if (application.documents.educationUrl.isNotBlank()) {
+                        add(Triple("View Education", application.documents.educationUrl, "education"))
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = BrandYellowSoft.copy(alpha = 0.65f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, BrandYellow, RoundedCornerShape(14.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Badge,
+                                contentDescription = "KYC Documents",
+                                tint = BrandBlack,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "KYC Documents (${docEntries.size} uploaded)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = BrandBlack
+                            )
+                        }
+
+                        docEntries.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                pair.forEach { (label, url, key) ->
+                                    Button(
+                                        onClick = {
+                                            val cleanUrl = url.trim()
+                                            if (cleanUrl.startsWith("http://", ignoreCase = true) ||
+                                                cleanUrl.startsWith("https://", ignoreCase = true)
+                                            ) {
+                                                runCatching {
+                                                    val viewIntent = Intent(
+                                                        Intent.ACTION_VIEW,
+                                                        Uri.parse(cleanUrl)
+                                                    ).apply {
+                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    }
+                                                    context.startActivity(viewIntent)
+                                                }.onFailure {
+                                                    Toast.makeText(
+                                                        context,
+                                                        "No app found to open $label",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            } else {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Invalid document URL for $label",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = BrandBlack,
+                                            contentColor = BrandYellow
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("dist_app_doc_${key}_${application.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Description,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.OpenInNew,
+                                            contentDescription = "Open document",
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = OutlineLight)
+
+            // Status Action Buttons
+            if (isUpdating) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = BrandBlack,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Updating status in Firestore…",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = BrandMuted
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val isPending = application.status == DistributorApplication.STATUS_PENDING
+                    val isApproved = application.status == DistributorApplication.STATUS_APPROVED
+                    val isRejected = application.status == DistributorApplication.STATUS_REJECTED
+
+                    OutlinedButton(
+                        onClick = { onUpdateStatus(DistributorApplication.STATUS_PENDING) },
+                        enabled = !isPending,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("dist_app_pending_${application.id}")
+                    ) {
+                        Text(
+                            text = "Pending",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isPending) StatusAmber else BrandBlack,
+                            maxLines = 1
+                        )
+                    }
+
+                    Button(
+                        onClick = { onUpdateStatus(DistributorApplication.STATUS_APPROVED) },
+                        enabled = !isApproved,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = StatusGreen,
+                            contentColor = Color.White,
+                            disabledContainerColor = StatusGreenSoft,
+                            disabledContentColor = StatusGreen
+                        ),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("dist_app_approve_${application.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (isApproved) "Approved" else "Approve",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+
+                    Button(
+                        onClick = { onUpdateStatus(DistributorApplication.STATUS_REJECTED) },
+                        enabled = !isRejected,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = StatusRed,
+                            contentColor = Color.White,
+                            disabledContainerColor = StatusRedSoft,
+                            disabledContentColor = StatusRed
+                        ),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("dist_app_reject_${application.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (isRejected) "Rejected" else "Reject",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ApplicationInfoRow(
+    icon: ImageVector,
+    label: String,
+    value: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = BrandMuted,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(16.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = BrandMuted
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = BrandBlack
+            )
+        }
+    }
+}
