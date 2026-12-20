@@ -228,11 +228,20 @@ fun ProfileScreen(
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = Color.White
                             )
-                            Text(
-                                text = "+91 ${user.phone}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.72f)
-                            )
+                            if (user.phone.length == 10 && user.phone.all { it.isDigit() }) {
+                                Text(
+                                    text = "+91 ${user.phone}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White.copy(alpha = 0.78f)
+                                )
+                            }
+                            if (user.email.isNotBlank()) {
+                                Text(
+                                    text = user.email,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.72f)
+                                )
+                            }
                             Text(
                                 text = "ID: ${user.phone}",
                                 style = MaterialTheme.typography.labelSmall,

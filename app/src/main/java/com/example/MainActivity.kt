@@ -1,9 +1,6 @@
 package com.example
 
 import android.Manifest
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -76,6 +73,7 @@ import com.example.ui.AdminTab
 import com.example.ui.HepiTerabelViewModel
 import com.example.ui.MainTab
 import com.example.ui.screens.AdminDashboardScreen
+import com.example.ui.screens.AdminSecurityVerificationScreen
 import com.example.ui.screens.CaptainDashboardScreen
 import com.example.ui.screens.CaptainKycScreen
 import com.example.ui.screens.DistributorDashboardScreen
@@ -122,12 +120,6 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
 }
 
 private data class NavDestination<T>(
@@ -326,44 +318,33 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
             snackbarHost = { SnackbarHost(snackbarHostState) },
             contentWindowInsets = WindowInsets(0, 0, 0, 0)
         ) { innerPadding ->
-            LoginScreen(
-                draft = uiState.loginDraft,
-                onNameChange = viewModel::updateLoginName,
-                onPhoneChange = viewModel::updateLoginPhone,
-                onRoleSelect = viewModel::updateLoginRole,
-                onSendOtp = {
-                    val activity = context.findActivity()
-                    if (activity != null) {
-                        viewModel.sendOtp(activity)
-                    } else {
-                        viewModel.notifyMessage("Could not start Hepi Terabel OTP verification. Please reopen the app.")
-                    }
-                },
-                onResendOtp = {
-                    val activity = context.findActivity()
-                    if (activity != null) {
-                        viewModel.resendOtp(activity)
-                    } else {
-                        viewModel.notifyMessage("Could not resend Hepi Terabel OTP. Please reopen the app.")
-                    }
-                },
-                onOtpChange = viewModel::updateLoginOtp,
-                onVerifyOtp = {
-                    val activity = context.findActivity()
-                    if (activity != null) {
-                        viewModel.verifyOtpAndLogin(activity)
-                    } else {
-                        viewModel.notifyMessage("Could not verify Hepi Terabel OTP. Please reopen the app.")
-                    }
-                },
-                onBackToCredentials = viewModel::backToCredentials,
-                onAdminIdChange = viewModel::updateAdminId,
-                onAdminPasswordChange = viewModel::updateAdminPassword,
-                onAdminSignIn = viewModel::loginAsAdmin,
-                onDismissAdminModal = viewModel::dismissAdminModal,
-                onLogoSecretTap = viewModel::openDistributorLogin,
-                modifier = Modifier.padding(innerPadding)
-            )
+            if (uiState.loginDraft.isAdminVerificationStep) {
+                AdminSecurityVerificationScreen(
+                    draft = uiState.loginDraft,
+                    onAdminIdChange = viewModel::updateAdminId,
+                    onAdminPasswordChange = viewModel::updateAdminPassword,
+                    onVerify = viewModel::verifyAdminSecondFactor,
+                    onCancel = viewModel::cancelAdminVerification,
+                    modifier = Modifier.padding(innerPadding)
+                )
+            } else {
+                LoginScreen(
+                    draft = uiState.loginDraft,
+                    onSelectAuthMode = viewModel::selectAuthMode,
+                    onNameChange = viewModel::updateLoginName,
+                    onPhoneChange = viewModel::updateLoginPhone,
+                    onEmailChange = viewModel::updateLoginEmail,
+                    onPasswordChange = viewModel::updateLoginPassword,
+                    onRoleSelect = viewModel::updateLoginRole,
+                    onSubmitAuth = { viewModel.submitEmailAuth(context) },
+                    onAdminIdChange = viewModel::updateAdminId,
+                    onAdminPasswordChange = viewModel::updateAdminPassword,
+                    onAdminSignIn = { viewModel.loginAsAdmin(context) },
+                    onDismissAdminModal = viewModel::dismissAdminModal,
+                    onLogoSecretTap = viewModel::openDistributorLogin,
+                    modifier = Modifier.padding(innerPadding)
+                )
+            }
         }
         return
     }

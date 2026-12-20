@@ -1,11 +1,8 @@
 package com.example.ui.screens
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,16 +29,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Badge
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.SportsMotorsports
 import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -77,7 +72,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -91,7 +85,6 @@ import com.example.ui.theme.BrandBlack
 import com.example.ui.theme.BrandMuted
 import com.example.ui.theme.BrandYellow
 import com.example.ui.theme.BrandYellowSoft
-import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.OutlineLight
 import com.example.ui.theme.StatusRed
 import com.example.ui.theme.SurfaceCard
@@ -101,14 +94,13 @@ import com.example.ui.theme.SurfaceVariantLight
 @Composable
 fun LoginScreen(
     draft: LoginDraft,
+    onSelectAuthMode: (Boolean) -> Unit,
     onNameChange: (String) -> Unit,
     onPhoneChange: (String) -> Unit,
+    onEmailChange: (String) -> Unit,
+    onPasswordChange: (String) -> Unit,
     onRoleSelect: (UserRole) -> Unit,
-    onSendOtp: () -> Unit,
-    onResendOtp: () -> Unit,
-    onOtpChange: (String) -> Unit,
-    onVerifyOtp: () -> Unit,
-    onBackToCredentials: () -> Unit,
+    onSubmitAuth: () -> Unit,
     onAdminIdChange: (String) -> Unit,
     onAdminPasswordChange: (String) -> Unit,
     onAdminSignIn: () -> Unit,
@@ -116,9 +108,7 @@ fun LoginScreen(
     onLogoSecretTap: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    if (draft.isOtpStep) {
-        BackHandler { onBackToCredentials() }
-    }
+    var passwordVisible by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -136,7 +126,7 @@ fun LoginScreen(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // Top Branding Row
+            // Top Branding Row (5 taps on logo opens hidden Distributor Login)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -154,12 +144,12 @@ fun LoginScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.VerifiedUser,
-                            contentDescription = "OTP protected",
+                            contentDescription = "Secure email login",
                             tint = BrandBlack,
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = "OTP LOGIN",
+                            text = "EMAIL LOGIN",
                             style = MaterialTheme.typography.labelSmall,
                             color = BrandBlack,
                             letterSpacing = 0.8.sp
@@ -172,7 +162,7 @@ fun LoginScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(176.dp)
+                    .height(168.dp)
                     .clip(RoundedCornerShape(26.dp))
                     .background(BrandBlack)
             ) {
@@ -191,7 +181,7 @@ fun LoginScreen(
                                     Color.Transparent,
                                     BrandBlack.copy(alpha = 0.88f)
                                 ),
-                                startY = 60f
+                                startY = 56f
                             )
                         )
                 )
@@ -215,36 +205,252 @@ fun LoginScreen(
                 }
             }
 
-            // Main Interactive Card (Credentials / OTP)
+            // Main Email/Password Auth Card
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp),
                 color = SurfaceCard,
                 shadowElevation = 2.dp
             ) {
-                AnimatedContent(
-                    targetState = if (draft.isOtpStep) "OTP" else "USER",
-                    transitionSpec = {
-                        fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(180))
-                    },
-                    label = "login_step"
-                ) { step ->
-                    when (step) {
-                        "OTP" -> OtpVerificationContent(
-                            draft = draft,
-                            onOtpChange = onOtpChange,
-                            onVerifyOtp = onVerifyOtp,
-                            onResendOtp = onResendOtp,
-                            onBackToCredentials = onBackToCredentials
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = if (draft.isCreateAccount) {
+                                "Create your account"
+                            } else {
+                                "Welcome to Hepi Terabel"
+                            },
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = BrandBlack
                         )
+                        Text(
+                            text = stringResource(R.string.login_subtitle),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = BrandMuted
+                        )
+                    }
 
-                        else -> CredentialsFormContent(
-                            draft = draft,
-                            onNameChange = onNameChange,
-                            onPhoneChange = onPhoneChange,
-                            onRoleSelect = onRoleSelect,
-                            onSendOtp = onSendOtp
-                        )
+                    // Toggle between "Login" and "Create Account"
+                    AuthModeToggle(
+                        isCreateAccount = draft.isCreateAccount,
+                        enabled = !draft.isLoading,
+                        onSelect = onSelectAuthMode
+                    )
+
+                    // Role Selector (Rider / Captain)
+                    RoleSelectorRow(
+                        selectedRole = draft.role,
+                        onRoleSelect = onRoleSelect
+                    )
+
+                    // Full Name & Mobile Number (no OTP) — shown ONLY on Create Account
+                    AnimatedVisibility(
+                        visible = draft.isCreateAccount,
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            OutlinedTextField(
+                                value = draft.name,
+                                onValueChange = onNameChange,
+                                enabled = !draft.isLoading,
+                                label = { Text("Full Name") },
+                                placeholder = { Text("e.g., Rahul Sharma") },
+                                singleLine = true,
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Person,
+                                        contentDescription = "Full name icon",
+                                        tint = BrandBlack
+                                    )
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                colors = authTextFieldColors(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("login_name_input")
+                            )
+
+                            OutlinedTextField(
+                                value = draft.phone,
+                                onValueChange = onPhoneChange,
+                                enabled = !draft.isLoading,
+                                label = { Text("Mobile Number") },
+                                placeholder = { Text("10-digit Indian number") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PhoneAndroid,
+                                        contentDescription = "Mobile number icon",
+                                        tint = BrandBlack
+                                    )
+                                },
+                                prefix = {
+                                    Text(
+                                        text = "+91  ",
+                                        fontWeight = FontWeight.Bold,
+                                        color = BrandBlack
+                                    )
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                colors = authTextFieldColors(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("login_phone_input")
+                            )
+                        }
+                    }
+
+                    // Email Field
+                    OutlinedTextField(
+                        value = draft.email,
+                        onValueChange = onEmailChange,
+                        enabled = !draft.isLoading,
+                        label = { Text("Email") },
+                        placeholder = { Text("you@example.com") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Email,
+                                contentDescription = "Email icon",
+                                tint = BrandBlack
+                            )
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = authTextFieldColors(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("login_email_input")
+                    )
+
+                    // Password Field
+                    OutlinedTextField(
+                        value = draft.password,
+                        onValueChange = onPasswordChange,
+                        enabled = !draft.isLoading,
+                        label = { Text("Password") },
+                        placeholder = {
+                            Text(
+                                if (draft.isCreateAccount) "Minimum 6 characters"
+                                else "Enter your password"
+                            )
+                        },
+                        singleLine = true,
+                        visualTransformation = if (passwordVisible) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = "Password icon",
+                                tint = BrandBlack
+                            )
+                        },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { passwordVisible = !passwordVisible },
+                                modifier = Modifier.testTag("login_password_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = if (passwordVisible) {
+                                        Icons.Rounded.VisibilityOff
+                                    } else {
+                                        Icons.Rounded.Visibility
+                                    },
+                                    contentDescription = if (passwordVisible) {
+                                        "Hide password"
+                                    } else {
+                                        "Show password"
+                                    },
+                                    tint = BrandMuted
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = authTextFieldColors(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("login_password_input")
+                    )
+
+                    draft.errorMessage?.let { error ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = StatusRed.copy(alpha = 0.09f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = error,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StatusRed,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = onSubmitAuth,
+                        enabled = !draft.isLoading,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (draft.isCreateAccount) BrandBlack else BrandYellow,
+                            contentColor = if (draft.isCreateAccount) BrandYellow else BrandBlack,
+                            disabledContainerColor = if (draft.isCreateAccount) {
+                                BrandBlack.copy(alpha = 0.55f)
+                            } else {
+                                BrandYellow.copy(alpha = 0.6f)
+                            },
+                            disabledContentColor = if (draft.isCreateAccount) {
+                                BrandYellow.copy(alpha = 0.8f)
+                            } else {
+                                BrandBlack.copy(alpha = 0.7f)
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .testTag("auth_submit_button")
+                    ) {
+                        if (draft.isLoading) {
+                            CircularProgressIndicator(
+                                color = if (draft.isCreateAccount) BrandYellow else BrandBlack,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = stringResource(
+                                    if (draft.isCreateAccount) R.string.btn_creating_account
+                                    else R.string.btn_signing_in
+                                ),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        } else {
+                            Text(
+                                text = stringResource(
+                                    if (draft.isCreateAccount) R.string.btn_create_account
+                                    else R.string.btn_login
+                                ),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -263,6 +469,85 @@ fun LoginScreen(
         )
     }
 }
+
+@Composable
+private fun AuthModeToggle(
+    isCreateAccount: Boolean,
+    enabled: Boolean,
+    onSelect: (Boolean) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = SurfaceVariantLight,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, OutlineLight, RoundedCornerShape(16.dp))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            AuthModeTab(
+                label = stringResource(R.string.btn_login),
+                selected = !isCreateAccount,
+                enabled = enabled,
+                onClick = { onSelect(false) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("auth_mode_login")
+            )
+            AuthModeTab(
+                label = stringResource(R.string.btn_create_account),
+                selected = isCreateAccount,
+                enabled = enabled,
+                onClick = { onSelect(true) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("auth_mode_create_account")
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthModeTab(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = if (selected) BrandBlack else Color.Transparent,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                color = if (selected) BrandYellow else BrandMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun authTextFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = BrandBlack,
+    unfocusedBorderColor = OutlineLight,
+    focusedContainerColor = SurfaceVariantLight.copy(alpha = 0.5f),
+    unfocusedContainerColor = SurfaceVariantLight.copy(alpha = 0.5f),
+    cursorColor = BrandBlack
+)
 
 @Composable
 private fun RoleSelectorRow(
@@ -299,156 +584,6 @@ private fun RoleSelectorRow(
                     .weight(1f)
                     .testTag("role_captain_card")
             )
-        }
-    }
-}
-
-@Composable
-private fun CredentialsFormContent(
-    draft: LoginDraft,
-    onNameChange: (String) -> Unit,
-    onPhoneChange: (String) -> Unit,
-    onRoleSelect: (UserRole) -> Unit,
-    onSendOtp: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = "Welcome to Hepi Terabel",
-                style = MaterialTheme.typography.headlineMedium,
-                color = BrandBlack
-            )
-            Text(
-                text = stringResource(R.string.login_subtitle),
-                style = MaterialTheme.typography.bodyMedium,
-                color = BrandMuted
-            )
-        }
-
-        RoleSelectorRow(
-            selectedRole = draft.role,
-            onRoleSelect = onRoleSelect
-        )
-
-        OutlinedTextField(
-            value = draft.name,
-            onValueChange = onNameChange,
-            label = { Text("Full Name") },
-            placeholder = { Text("e.g., Rahul Sharma") },
-            singleLine = true,
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Rounded.Person,
-                    contentDescription = "Name icon",
-                    tint = BrandBlack
-                )
-            },
-            shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = BrandBlack,
-                unfocusedBorderColor = OutlineLight,
-                focusedContainerColor = SurfaceVariantLight.copy(alpha = 0.5f),
-                unfocusedContainerColor = SurfaceVariantLight.copy(alpha = 0.5f),
-                cursorColor = BrandBlack
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("login_name_input")
-        )
-
-        OutlinedTextField(
-            value = draft.phone,
-            onValueChange = onPhoneChange,
-            label = { Text("Mobile Number") },
-            placeholder = { Text("10-digit number") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Rounded.PhoneAndroid,
-                    contentDescription = "Phone icon",
-                    tint = BrandBlack
-                )
-            },
-            prefix = {
-                Text(
-                    text = "+91  ",
-                    fontWeight = FontWeight.Bold,
-                    color = BrandBlack
-                )
-            },
-            shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = BrandBlack,
-                unfocusedBorderColor = OutlineLight,
-                focusedContainerColor = SurfaceVariantLight.copy(alpha = 0.5f),
-                unfocusedContainerColor = SurfaceVariantLight.copy(alpha = 0.5f),
-                cursorColor = BrandBlack
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("login_phone_input")
-        )
-
-        draft.errorMessage?.let { error ->
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = StatusRed.copy(alpha = 0.09f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = StatusRed,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                )
-            }
-        }
-
-        Button(
-            onClick = onSendOtp,
-            enabled = !draft.isSendingOtp,
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = BrandYellow,
-                contentColor = BrandBlack,
-                disabledContainerColor = BrandYellow.copy(alpha = 0.6f),
-                disabledContentColor = BrandBlack.copy(alpha = 0.7f)
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .testTag("send_otp_button")
-        ) {
-            if (draft.isSendingOtp) {
-                CircularProgressIndicator(
-                    color = BrandBlack,
-                    strokeWidth = 2.5.dp,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = stringResource(R.string.btn_sending_otp),
-                    style = MaterialTheme.typography.labelLarge
-                )
-            } else {
-                Text(
-                    text = stringResource(R.string.btn_send_otp),
-                    style = MaterialTheme.typography.labelLarge
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
         }
     }
 }
@@ -534,7 +669,7 @@ private fun AdminLoginModalDialog(
                 }
 
                 Text(
-                    text = "Enter your Admin ID and password to manage Hepi Terabel.",
+                    text = "Enter your Admin ID or Admin email and password to manage Hepi Terabel.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = BrandMuted
                 )
@@ -542,25 +677,20 @@ private fun AdminLoginModalDialog(
                 OutlinedTextField(
                     value = draft.adminId,
                     onValueChange = onAdminIdChange,
-                    label = { Text("Admin ID") },
-                    placeholder = { Text("Enter Admin ID") },
+                    enabled = !draft.isAdminLoading,
+                    label = { Text("Admin ID or Email") },
+                    placeholder = { Text("Admin ID or email") },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Rounded.Badge,
-                            contentDescription = "Admin ID icon",
+                            contentDescription = "Admin ID or email icon",
                             tint = BrandBlack
                         )
                     },
                     shape = RoundedCornerShape(16.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = BrandBlack,
-                        unfocusedBorderColor = OutlineLight,
-                        focusedContainerColor = SurfaceVariantLight.copy(alpha = 0.5f),
-                        unfocusedContainerColor = SurfaceVariantLight.copy(alpha = 0.5f),
-                        cursorColor = BrandBlack
-                    ),
+                    colors = authTextFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("admin_id_input")
@@ -569,6 +699,7 @@ private fun AdminLoginModalDialog(
                 OutlinedTextField(
                     value = draft.adminPassword,
                     onValueChange = onAdminPasswordChange,
+                    enabled = !draft.isAdminLoading,
                     label = { Text("Password") },
                     placeholder = { Text("Enter password") },
                     singleLine = true,
@@ -594,13 +725,7 @@ private fun AdminLoginModalDialog(
                         }
                     },
                     shape = RoundedCornerShape(16.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = BrandBlack,
-                        unfocusedBorderColor = OutlineLight,
-                        focusedContainerColor = SurfaceVariantLight.copy(alpha = 0.5f),
-                        unfocusedContainerColor = SurfaceVariantLight.copy(alpha = 0.5f),
-                        cursorColor = BrandBlack
-                    ),
+                    colors = authTextFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("admin_password_input")
@@ -625,26 +750,42 @@ private fun AdminLoginModalDialog(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = onAdminSignIn,
+                        enabled = !draft.isAdminLoading,
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = BrandBlack,
-                            contentColor = BrandYellow
+                            contentColor = BrandYellow,
+                            disabledContainerColor = BrandBlack.copy(alpha = 0.55f),
+                            disabledContentColor = BrandYellow.copy(alpha = 0.8f)
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(54.dp)
                             .testTag("admin_login_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AdminPanelSettings,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Sign In as Admin",
-                            style = MaterialTheme.typography.labelLarge
-                        )
+                        if (draft.isAdminLoading) {
+                            CircularProgressIndicator(
+                                color = BrandYellow,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "Verifying…",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.AdminPanelSettings,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Sign In as Admin",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
                     }
 
                     TextButton(
@@ -660,204 +801,6 @@ private fun AdminLoginModalDialog(
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun OtpVerificationContent(
-    draft: LoginDraft,
-    onOtpChange: (String) -> Unit,
-    onVerifyOtp: () -> Unit,
-    onResendOtp: () -> Unit,
-    onBackToCredentials: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            IconButton(
-                onClick = onBackToCredentials,
-                enabled = !draft.isVerifyingOtp,
-                modifier = Modifier.testTag("otp_back_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back to mobile number",
-                    tint = BrandBlack
-                )
-            }
-            Column {
-                Text(
-                    text = "Verify Hepi Terabel OTP",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = BrandBlack
-                )
-                Text(
-                    text = "Sent to +91 ${draft.phone} · ${draft.role.label} mode",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = BrandMuted
-                )
-            }
-        }
-
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = BrandYellowSoft,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Sms,
-                    contentDescription = "SMS verification",
-                    tint = BrandBlack,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = stringResource(R.string.otp_verification_prompt),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = BrandBlack,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-        }
-
-        OutlinedTextField(
-            value = draft.otpDigits,
-            onValueChange = onOtpChange,
-            enabled = !draft.isVerifyingOtp,
-            placeholder = {
-                Text(
-                    text = "● ● ● ● ● ●",
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = TextAlign.Center,
-                    color = OutlineLight
-                )
-            },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            textStyle = MaterialTheme.typography.headlineMedium.copy(
-                fontFamily = JetBrainsMonoFamily,
-                letterSpacing = 10.sp,
-                textAlign = TextAlign.Center,
-                color = BrandBlack
-            ),
-            shape = RoundedCornerShape(18.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = BrandBlack,
-                unfocusedBorderColor = OutlineLight,
-                focusedContainerColor = SurfaceVariantLight,
-                unfocusedContainerColor = SurfaceVariantLight,
-                cursorColor = BrandBlack
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("login_otp_input")
-        )
-
-        draft.errorMessage?.let { error ->
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = StatusRed.copy(alpha = 0.09f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = StatusRed,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                )
-            }
-        }
-
-        Button(
-            onClick = onVerifyOtp,
-            enabled = !draft.isVerifyingOtp && !draft.isSendingOtp && draft.otpDigits.length == 6,
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = BrandBlack,
-                contentColor = BrandYellow,
-                disabledContainerColor = BrandBlack.copy(alpha = 0.45f),
-                disabledContentColor = BrandYellow.copy(alpha = 0.7f)
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .testTag("verify_login_button")
-        ) {
-            if (draft.isVerifyingOtp) {
-                CircularProgressIndicator(
-                    color = BrandYellow,
-                    strokeWidth = 2.5.dp,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = stringResource(R.string.btn_verifying_otp),
-                    style = MaterialTheme.typography.labelLarge
-                )
-            } else {
-                Text(
-                    text = stringResource(R.string.btn_verify_login),
-                    style = MaterialTheme.typography.labelLarge
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Icon(
-                    imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Didn't receive SMS?",
-                style = MaterialTheme.typography.bodySmall,
-                color = BrandMuted
-            )
-            if (draft.resendSecondsRemaining > 0) {
-                Text(
-                    text = "Resend OTP in ${draft.resendSecondsRemaining}s",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = BrandMuted,
-                    modifier = Modifier
-                        .padding(vertical = 12.dp, horizontal = 4.dp)
-                        .testTag("resend_otp_countdown")
-                )
-            } else {
-                TextButton(
-                    onClick = onResendOtp,
-                    enabled = !draft.isSendingOtp && !draft.isVerifyingOtp,
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("resend_otp_button")
-                ) {
-                    Text(
-                        text = if (draft.isSendingOtp) "Sending OTP…" else stringResource(R.string.btn_resend_otp),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = BrandBlack
-                    )
                 }
             }
         }

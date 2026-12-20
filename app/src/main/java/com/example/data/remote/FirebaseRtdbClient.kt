@@ -189,6 +189,7 @@ class FirebaseRtdbClient(
                 if (user.distributorId.isNotBlank()) put("distributorId", user.distributorId)
                 if (user.loginPin.isNotBlank()) put("loginPin", user.loginPin)
                 if (user.uid.isNotBlank()) put("uid", user.uid)
+                if (user.email.isNotBlank()) put("email", user.email)
                 if (user.phone.length == 10 && user.phone.all { it.isDigit() }) {
                     put("authPhone", "+91${user.phone}")
                 }
@@ -560,6 +561,7 @@ class FirebaseRtdbClient(
                     distributorId = item.optString("distributorId", "").trim(),
                     loginPin = item.optString("loginPin", "").trim(),
                     uid = item.optString("uid", "").trim(),
+                    email = item.optString("email", "").trim(),
                     updatedAt = item.optLong("updatedAt", 0L)
                 )
             )
@@ -599,6 +601,7 @@ class FirebaseRtdbClient(
                 val capDistributorId = cap.optString("distributorId", "").trim()
                 val capLoginPin = cap.optString("loginPin", "").trim()
                 val capUid = cap.optString("uid", "").trim()
+                val capEmail = cap.optString("email", "").trim()
 
                 if (existing != null) {
                     val useCapLoc = capLat != null && capLng != null && capLocTs >= existing.locationUpdatedAt
@@ -613,6 +616,7 @@ class FirebaseRtdbClient(
                         distributorId = capDistributorId.ifBlank { existing.distributorId },
                         loginPin = capLoginPin.ifBlank { existing.loginPin },
                         uid = capUid.ifBlank { existing.uid },
+                        email = capEmail.ifBlank { existing.email },
                         updatedAt = maxOf(existing.updatedAt, capUpdatedAt)
                     )
                 } else {
@@ -631,6 +635,7 @@ class FirebaseRtdbClient(
                         distributorId = capDistributorId,
                         loginPin = capLoginPin,
                         uid = capUid,
+                        email = capEmail,
                         updatedAt = capUpdatedAt
                     )
                 }
@@ -906,6 +911,7 @@ class FirebaseRtdbClient(
         if (distributorId.isNotBlank()) put("distributorId", distributorId)
         if (loginPin.isNotBlank()) put("loginPin", loginPin)
         if (uid.isNotBlank()) put("uid", uid)
+        if (email.isNotBlank()) put("email", email)
         if (phone.length == 10 && phone.all { it.isDigit() }) {
             put("authPhone", "+91$phone")
         }

@@ -19,7 +19,7 @@ import androidx.room.RoomDatabase
         DistributorWithdrawalEntity::class,
         ReportEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

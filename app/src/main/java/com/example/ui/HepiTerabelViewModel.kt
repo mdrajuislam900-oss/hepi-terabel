@@ -36,13 +36,11 @@ import com.example.data.model.haversineDistanceKm
 import com.example.data.model.resolveLandmark
 import com.example.data.model.roundToTwoDecimals
 import com.example.data.remote.CloudSyncState
-import com.example.data.remote.FirebasePhoneAuthManager
+import com.example.data.remote.EmailAuthResult
+import com.example.data.remote.FirebaseEmailAuthManager
 import com.example.data.remote.NominatimGeocodingClient
-import com.example.data.remote.PhoneOtpSendResult
-import com.example.data.remote.PhoneOtpVerifyResult
 import com.example.data.repository.DistributorAuthResult
 import com.example.data.repository.RideRepository
-import com.google.firebase.auth.PhoneAuthProvider
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -140,17 +138,20 @@ data class BookingDraft(
 }
 
 data class LoginDraft(
+    val isCreateAccount: Boolean = false,
     val name: String = "",
     val phone: String = "",
+    val email: String = "",
+    val password: String = "",
     val role: UserRole = UserRole.RIDER,
-    val otpDigits: String = "",
-    val isOtpStep: Boolean = false,
-    val isSendingOtp: Boolean = false,
-    val isVerifyingOtp: Boolean = false,
-    val resendSecondsRemaining: Int = 0,
+    val isLoading: Boolean = false,
     val isAdminModalOpen: Boolean = false,
+    val isAdminVerificationStep: Boolean = false,
+    val pendingAdminUid: String = "",
+    val pendingAdminEmail: String = "",
     val adminId: String = "",
     val adminPassword: String = "",
+    val isAdminLoading: Boolean = false,
     val adminErrorMessage: String? = null,
     val errorMessage: String? = null
 )
@@ -382,10 +383,7 @@ class HepiTerabelViewModel(
     private val _nowMillis = MutableStateFlow(System.currentTimeMillis())
 
     private val geocodingClient = NominatimGeocodingClient()
-    private val phoneAuthManager = FirebasePhoneAuthManager()
-    private var otpVerificationId: String = ""
-    private var otpResendToken: PhoneAuthProvider.ForceResendingToken? = null
-    private var resendTimerJob: Job? = null
+    private val emailAuthManager = FirebaseEmailAuthManager()
     private val _placeSuggestions = MutableStateFlow<List<Landmark>>(emptyList())
     private val _isSearchingPlaces = MutableStateFlow(false)
     private val _isFetchingGps = MutableStateFlow(false)
@@ -1029,16 +1027,28 @@ class HepiTerabelViewModel(
         _selectedReceiptRide.value = ride
     }
 
-    // --- Login & Role Selection ---
-    private fun matchesAdminTrigger(name: String, phone: String): Boolean {
-        return name.trim().equals(ADMIN_TRIGGER_NAME, ignoreCase = true) &&
-            phone.trim() == ADMIN_TRIGGER_PHONE
+    // --- Login, Create Account & Role Selection ---
+    private fun matchesAdminTrigger(nameOrEmail: String, idOrPassword: String): Boolean {
+        return nameOrEmail.trim().equals(ADMIN_TRIGGER_NAME, ignoreCase = true) &&
+            idOrPassword.trim() == ADMIN_TRIGGER_PHONE
+    }
+
+    fun selectAuthMode(isCreateAccount: Boolean) {
+        _loginDraft.update {
+            it.copy(
+                isCreateAccount = isCreateAccount,
+                errorMessage = null,
+                isLoading = false
+            )
+        }
     }
 
     fun updateLoginName(name: String) {
         _loginDraft.update { current ->
-            val wasMatching = matchesAdminTrigger(current.name, current.phone)
-            val nowMatching = matchesAdminTrigger(name, current.phone)
+            val wasMatching = matchesAdminTrigger(current.name, current.phone) ||
+                matchesAdminTrigger(current.name, current.email)
+            val nowMatching = matchesAdminTrigger(name, current.phone) ||
+                matchesAdminTrigger(name, current.email)
             val shouldOpenModal = !wasMatching && nowMatching
             current.copy(
                 name = name,
@@ -1053,9 +1063,6 @@ class HepiTerabelViewModel(
 
     fun updateLoginPhone(phone: String) {
         val digitsOnly = phone.filter { it.isDigit() }.take(10)
-        if (digitsOnly != _loginDraft.value.phone) {
-            clearOtpSession()
-        }
         _loginDraft.update { current ->
             val wasMatching = matchesAdminTrigger(current.name, current.phone)
             val nowMatching = matchesAdminTrigger(current.name, digitsOnly)
@@ -1071,17 +1078,45 @@ class HepiTerabelViewModel(
         }
     }
 
+    fun updateLoginEmail(email: String) {
+        _loginDraft.update { current ->
+            val wasMatching = matchesAdminTrigger(current.name, current.email) ||
+                matchesAdminTrigger(current.email, current.password)
+            val nowMatching = matchesAdminTrigger(current.name, email) ||
+                matchesAdminTrigger(email, current.password)
+            val shouldOpenModal = !wasMatching && nowMatching
+            current.copy(
+                email = email,
+                errorMessage = null,
+                isAdminModalOpen = if (shouldOpenModal) true else current.isAdminModalOpen,
+                adminId = if (shouldOpenModal) "" else current.adminId,
+                adminPassword = if (shouldOpenModal) "" else current.adminPassword,
+                adminErrorMessage = if (shouldOpenModal) null else current.adminErrorMessage
+            )
+        }
+    }
+
+    fun updateLoginPassword(password: String) {
+        _loginDraft.update { current ->
+            val wasMatching = matchesAdminTrigger(current.email, current.password)
+            val nowMatching = matchesAdminTrigger(current.email, password)
+            val shouldOpenModal = !wasMatching && nowMatching
+            current.copy(
+                password = password,
+                errorMessage = null,
+                isAdminModalOpen = if (shouldOpenModal) true else current.isAdminModalOpen,
+                adminId = if (shouldOpenModal) "" else current.adminId,
+                adminPassword = if (shouldOpenModal) "" else current.adminPassword,
+                adminErrorMessage = if (shouldOpenModal) null else current.adminErrorMessage
+            )
+        }
+    }
+
     fun updateLoginRole(role: UserRole) {
         val safeRole = if (role == UserRole.ADMIN) UserRole.RIDER else role
-        clearOtpSession()
         _loginDraft.update {
             it.copy(
                 role = safeRole,
-                isOtpStep = false,
-                isSendingOtp = false,
-                isVerifyingOtp = false,
-                resendSecondsRemaining = 0,
-                otpDigits = "",
                 errorMessage = null
             )
         }
@@ -1093,6 +1128,7 @@ class HepiTerabelViewModel(
                 isAdminModalOpen = false,
                 adminId = "",
                 adminPassword = "",
+                isAdminLoading = false,
                 adminErrorMessage = null
             )
         }
@@ -1106,17 +1142,73 @@ class HepiTerabelViewModel(
         _loginDraft.update { it.copy(adminPassword = password, adminErrorMessage = null) }
     }
 
-    fun loginAsAdmin() {
+    fun loginAsAdmin(context: android.content.Context) {
         val draft = _loginDraft.value
-        if (draft.adminId.isBlank() || draft.adminPassword.isBlank()) {
-            _loginDraft.update { it.copy(adminErrorMessage = "Enter both Admin ID and Password") }
+        if (draft.isAdminLoading) return
+        val cleanId = draft.adminId.trim()
+        if (cleanId.isBlank() || draft.adminPassword.isBlank()) {
+            _loginDraft.update { it.copy(adminErrorMessage = "Enter Admin ID/Email and Password") }
             return
         }
+
+        // Method 2: Firebase Auth Email/Password login for mdrajuislam900@gmail.com -> Step 2 Verification
+        if (cleanId.contains("@")) {
+            if (!cleanId.equals(ADMIN_EMAIL, ignoreCase = true)) {
+                _loginDraft.update {
+                    it.copy(adminErrorMessage = "This email is not authorized for Admin Panel access.")
+                }
+                return
+            }
+            _loginDraft.update { it.copy(isAdminLoading = true, adminErrorMessage = null) }
+            emailAuthManager.signIn(
+                context = context,
+                rawEmail = cleanId,
+                rawPassword = draft.adminPassword
+            ) { result ->
+                when (result) {
+                    is EmailAuthResult.Success -> {
+                        if (!result.user.email.equals(ADMIN_EMAIL, ignoreCase = true)) {
+                            emailAuthManager.signOut()
+                            _loginDraft.update {
+                                it.copy(
+                                    isAdminLoading = false,
+                                    adminErrorMessage = "This email is not authorized for Admin Panel access."
+                                )
+                            }
+                        } else {
+                            _loginDraft.update {
+                                it.copy(
+                                    isAdminModalOpen = false,
+                                    isAdminLoading = false,
+                                    isAdminVerificationStep = true,
+                                    pendingAdminUid = result.user.uid,
+                                    pendingAdminEmail = result.user.email,
+                                    adminId = "",
+                                    adminPassword = "",
+                                    adminErrorMessage = null,
+                                    errorMessage = null
+                                )
+                            }
+                            emitMessage("Step 1 verified. Enter Admin ID and Password to continue.")
+                        }
+                    }
+                    is EmailAuthResult.Error -> {
+                        _loginDraft.update {
+                            it.copy(isAdminLoading = false, adminErrorMessage = result.message)
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        // Method 1: Existing Admin ID and password login
+        _loginDraft.update { it.copy(isAdminLoading = true, adminErrorMessage = null) }
         viewModelScope.launch {
-            val admin = repository.loginAsAdmin(draft.adminId, draft.adminPassword)
+            val admin = repository.loginAsAdmin(cleanId, draft.adminPassword)
             if (admin == null) {
                 _loginDraft.update {
-                    it.copy(adminErrorMessage = "Invalid Admin ID or Password")
+                    it.copy(isAdminLoading = false, adminErrorMessage = "Invalid Admin ID or Password")
                 }
             } else {
                 _isLoggedOut.value = false
@@ -1129,217 +1221,210 @@ class HepiTerabelViewModel(
         }
     }
 
-    private fun clearOtpSession() {
-        resendTimerJob?.cancel()
-        resendTimerJob = null
-        otpVerificationId = ""
-        otpResendToken = null
-    }
-
-    private fun startResendCountdown(seconds: Int = 30) {
-        resendTimerJob?.cancel()
-        _loginDraft.update { it.copy(resendSecondsRemaining = seconds) }
-        resendTimerJob = viewModelScope.launch {
-            var remaining = seconds
-            while (remaining > 0) {
-                delay(1000L)
-                remaining -= 1
-                _loginDraft.update { it.copy(resendSecondsRemaining = remaining) }
+    fun verifyAdminSecondFactor() {
+        val draft = _loginDraft.value
+        if (draft.isAdminLoading) return
+        // Strictly allow only Firebase-verified Admin email to complete Step 2
+        if (!draft.isAdminVerificationStep || !draft.pendingAdminEmail.equals(ADMIN_EMAIL, ignoreCase = true)) {
+            cancelAdminVerification()
+            return
+        }
+        val cleanId = draft.adminId.trim()
+        if (cleanId.isBlank() || draft.adminPassword.isBlank()) {
+            _loginDraft.update {
+                it.copy(adminErrorMessage = "Please enter both Admin ID and Admin Password.")
+            }
+            return
+        }
+        _loginDraft.update { it.copy(isAdminLoading = true, adminErrorMessage = null) }
+        viewModelScope.launch {
+            val verified = repository.loginAsAdmin(cleanId, draft.adminPassword)
+            if (verified == null) {
+                _loginDraft.update {
+                    it.copy(
+                        isAdminLoading = false,
+                        adminErrorMessage = "Invalid Admin ID or Password. Please try again."
+                    )
+                }
+            } else {
+                val admin = repository.loginAsAdminByEmail(
+                    uid = draft.pendingAdminUid,
+                    email = draft.pendingAdminEmail
+                ) ?: verified
+                _isLoggedOut.value = false
+                _sessionPhone.value = admin.phone
+                _currentUser.value = admin
+                _loginDraft.value = LoginDraft()
+                _adminTab.value = AdminTab.OVERVIEW
+                emitMessage("Admin verification complete. Welcome to Admin Panel.")
             }
         }
     }
 
-    fun sendOtp(activity: Activity) {
+    fun cancelAdminVerification() {
+        emailAuthManager.signOut()
+        _loginDraft.value = LoginDraft()
+    }
+
+    fun submitEmailAuth(context: android.content.Context) {
         val draft = _loginDraft.value
-        if (draft.isSendingOtp || draft.isVerifyingOtp) return
-        when {
-            matchesAdminTrigger(draft.name, draft.phone) -> {
-                _loginDraft.update {
-                    it.copy(
-                        isAdminModalOpen = true,
-                        adminId = "",
-                        adminPassword = "",
-                        adminErrorMessage = null,
-                        errorMessage = null
-                    )
-                }
+        if (draft.isLoading) return
+
+        // Preserve secret Admin trigger ("Raju Islam" + "6294363152")
+        if (matchesAdminTrigger(draft.name, draft.phone) ||
+            matchesAdminTrigger(draft.name, draft.email) ||
+            matchesAdminTrigger(draft.email, draft.password)
+        ) {
+            _loginDraft.update {
+                it.copy(
+                    isAdminModalOpen = true,
+                    adminId = "",
+                    adminPassword = "",
+                    adminErrorMessage = null,
+                    errorMessage = null
+                )
             }
-            draft.name.trim().length < 2 ->
-                _loginDraft.update { it.copy(errorMessage = "Please enter your full name") }
-            draft.phone.length != 10 ->
+            return
+        }
+
+        val cleanEmail = draft.email.trim()
+
+        if (draft.isCreateAccount) {
+            if (draft.name.trim().length < 2) {
+                _loginDraft.update { it.copy(errorMessage = "Please enter your full name.") }
+                return
+            }
+            if (draft.phone.length != 10) {
                 _loginDraft.update {
-                    it.copy(errorMessage = "Invalid phone number. Enter a valid 10-digit mobile number.")
+                    it.copy(errorMessage = "Please enter a valid 10-digit Indian mobile number.")
                 }
-            else -> {
+                return
+            }
+            if (cleanEmail.equals(ADMIN_EMAIL, ignoreCase = true)) {
                 _loginDraft.update {
-                    it.copy(isSendingOtp = true, errorMessage = null)
+                    it.copy(errorMessage = "Admin accounts cannot be registered via public signup. Use Login instead.")
                 }
-                phoneAuthManager.sendOtp(
-                    activity = activity,
-                    rawTenDigitPhone = draft.phone,
-                    resendToken = null
+                return
+            }
+            if (draft.password.length < 6) {
+                _loginDraft.update { it.copy(errorMessage = "Password must be at least 6 characters.") }
+                return
+            }
+
+            _loginDraft.update { it.copy(isLoading = true, errorMessage = null) }
+            viewModelScope.launch {
+                val phoneFree = repository.isMobileAvailableForSignup(draft.phone)
+                if (!phoneFree) {
+                    _loginDraft.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = "This mobile number is already registered to another account."
+                        )
+                    }
+                    return@launch
+                }
+                emailAuthManager.createAccount(
+                    context = context,
+                    rawName = draft.name,
+                    rawEmail = cleanEmail,
+                    rawPassword = draft.password
                 ) { result ->
                     when (result) {
-                        is PhoneOtpSendResult.CodeSent -> {
-                            otpVerificationId = result.verificationId
-                            otpResendToken = result.resendToken
+                        is EmailAuthResult.Success -> {
+                            viewModelScope.launch {
+                                val userResult = repository.loginOrRegisterEmailUser(
+                                    uid = result.user.uid,
+                                    email = result.user.email,
+                                    name = draft.name,
+                                    mobilePhone = draft.phone,
+                                    role = if (draft.role == UserRole.ADMIN) UserRole.RIDER else draft.role,
+                                    isCreateAccount = true
+                                )
+                                userResult.onSuccess { user ->
+                                    _isLoggedOut.value = false
+                                    _sessionPhone.value = user.phone
+                                    _currentUser.value = user
+                                    _loginDraft.value = LoginDraft()
+                                    _currentTab.value = MainTab.HOME
+                                    emitMessage("Account created, ${user.name}! Signed in as ${user.userRole().label}.")
+                                }.onFailure { err ->
+                                    emailAuthManager.signOut()
+                                    _loginDraft.update {
+                                        it.copy(
+                                            isLoading = false,
+                                            errorMessage = err.localizedMessage ?: "Could not complete account setup."
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        is EmailAuthResult.Error -> {
+                            _loginDraft.update { it.copy(isLoading = false, errorMessage = result.message) }
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        // Login Mode: Firebase Auth email/password sign-in
+        _loginDraft.update { it.copy(isLoading = true, errorMessage = null) }
+        emailAuthManager.signIn(
+            context = context,
+            rawEmail = cleanEmail,
+            rawPassword = draft.password
+        ) { result ->
+            when (result) {
+                is EmailAuthResult.Success -> {
+                    viewModelScope.launch {
+                        // Step 1 for Admin email -> require Step 2 Admin Security Verification before Admin Panel
+                        if (result.user.email.equals(ADMIN_EMAIL, ignoreCase = true)) {
                             _loginDraft.update {
                                 it.copy(
-                                    isSendingOtp = false,
-                                    isOtpStep = true,
-                                    otpDigits = "",
+                                    isLoading = false,
+                                    isAdminVerificationStep = true,
+                                    pendingAdminUid = result.user.uid,
+                                    pendingAdminEmail = result.user.email,
+                                    adminId = "",
+                                    adminPassword = "",
+                                    adminErrorMessage = null,
                                     errorMessage = null
                                 )
                             }
-                            startResendCountdown(30)
-                            emitMessage("OTP sent to +91 ${draft.phone} for Hepi Terabel")
+                            emitMessage("Step 1 verified. Complete Admin Security Verification to continue.")
+                            return@launch
                         }
-                        is PhoneOtpSendResult.AutoVerified -> {
-                            completeVerifiedPhoneLogin(
-                                name = draft.name,
-                                phone = draft.phone,
-                                role = draft.role,
-                                uid = result.user.uid
-                            )
-                        }
-                        is PhoneOtpSendResult.Error -> {
+
+                        val userResult = repository.loginOrRegisterEmailUser(
+                            uid = result.user.uid,
+                            email = result.user.email,
+                            name = result.user.displayName,
+                            mobilePhone = "",
+                            role = if (draft.role == UserRole.ADMIN) UserRole.RIDER else draft.role,
+                            isCreateAccount = false
+                        )
+                        userResult.onSuccess { user ->
+                            _isLoggedOut.value = false
+                            _sessionPhone.value = user.phone
+                            _currentUser.value = user
+                            _loginDraft.value = LoginDraft()
+                            _currentTab.value = MainTab.HOME
+                            emitMessage("Welcome back, ${user.name}! Signed in as ${user.userRole().label}.")
+                        }.onFailure { err ->
+                            emailAuthManager.signOut()
                             _loginDraft.update {
                                 it.copy(
-                                    isSendingOtp = false,
-                                    errorMessage = result.message
+                                    isLoading = false,
+                                    errorMessage = err.localizedMessage ?: "Could not sign in right now."
                                 )
                             }
                         }
                     }
                 }
-            }
-        }
-    }
-
-    fun resendOtp(activity: Activity) {
-        val draft = _loginDraft.value
-        if (draft.isSendingOtp || draft.isVerifyingOtp || draft.resendSecondsRemaining > 0) return
-        if (draft.phone.length != 10) {
-            _loginDraft.update {
-                it.copy(errorMessage = "Invalid phone number. Enter a valid 10-digit mobile number.")
-            }
-            return
-        }
-        _loginDraft.update { it.copy(isSendingOtp = true, errorMessage = null) }
-        phoneAuthManager.sendOtp(
-            activity = activity,
-            rawTenDigitPhone = draft.phone,
-            resendToken = otpResendToken
-        ) { result ->
-            when (result) {
-                is PhoneOtpSendResult.CodeSent -> {
-                    otpVerificationId = result.verificationId
-                    otpResendToken = result.resendToken
-                    _loginDraft.update {
-                        it.copy(
-                            isSendingOtp = false,
-                            otpDigits = "",
-                            errorMessage = null
-                        )
-                    }
-                    startResendCountdown(30)
-                    emitMessage("New OTP sent to +91 ${draft.phone} for Hepi Terabel")
-                }
-                is PhoneOtpSendResult.AutoVerified -> {
-                    completeVerifiedPhoneLogin(
-                        name = draft.name,
-                        phone = draft.phone,
-                        role = draft.role,
-                        uid = result.user.uid
-                    )
-                }
-                is PhoneOtpSendResult.Error -> {
-                    _loginDraft.update {
-                        it.copy(isSendingOtp = false, errorMessage = result.message)
-                    }
+                is EmailAuthResult.Error -> {
+                    _loginDraft.update { it.copy(isLoading = false, errorMessage = result.message) }
                 }
             }
-        }
-    }
-
-    fun backToCredentials() {
-        clearOtpSession()
-        _loginDraft.update {
-            it.copy(
-                isOtpStep = false,
-                isSendingOtp = false,
-                isVerifyingOtp = false,
-                resendSecondsRemaining = 0,
-                otpDigits = "",
-                errorMessage = null
-            )
-        }
-    }
-
-    fun updateLoginOtp(otp: String) {
-        val digits = otp.filter { it.isDigit() }.take(6)
-        _loginDraft.update { it.copy(otpDigits = digits, errorMessage = null) }
-    }
-
-    fun verifyOtpAndLogin(activity: Activity) {
-        val draft = _loginDraft.value
-        if (draft.isVerifyingOtp || draft.isSendingOtp) return
-        if (draft.otpDigits.length != 6) {
-            _loginDraft.update {
-                it.copy(errorMessage = "Please enter the 6-digit OTP sent to +91 ${draft.phone}.")
-            }
-            return
-        }
-        if (otpVerificationId.isBlank()) {
-            _loginDraft.update {
-                it.copy(errorMessage = "OTP session expired. Tap Resend OTP to get a new code.")
-            }
-            return
-        }
-        _loginDraft.update { it.copy(isVerifyingOtp = true, errorMessage = null) }
-        phoneAuthManager.verifyOtp(
-            activity = activity,
-            verificationId = otpVerificationId,
-            otpCode = draft.otpDigits
-        ) { result ->
-            when (result) {
-                is PhoneOtpVerifyResult.Success -> {
-                    completeVerifiedPhoneLogin(
-                        name = draft.name,
-                        phone = draft.phone,
-                        role = draft.role,
-                        uid = result.user.uid
-                    )
-                }
-                is PhoneOtpVerifyResult.Error -> {
-                    _loginDraft.update {
-                        it.copy(isVerifyingOtp = false, errorMessage = result.message)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun completeVerifiedPhoneLogin(
-        name: String,
-        phone: String,
-        role: UserRole,
-        uid: String
-    ) {
-        clearOtpSession()
-        viewModelScope.launch {
-            val user = repository.loginOrRegisterUser(
-                name = name,
-                phone = phone,
-                role = role,
-                uid = uid
-            )
-            _isLoggedOut.value = false
-            _sessionPhone.value = user.phone
-            _currentUser.value = user
-            _loginDraft.value = LoginDraft()
-            _currentTab.value = MainTab.HOME
-            emitMessage("Welcome to Hepi Terabel, ${user.name}! Signed in as ${user.userRole().label}.")
         }
     }
 
@@ -1498,10 +1583,9 @@ class HepiTerabelViewModel(
         val phoneToClear = _currentUser.value?.phone ?: _sessionPhone.value
         // 1. Flip explicit guard immediately so no background observer or sync can re-login
         _isLoggedOut.value = true
-        // 2. Detach active observers, OTP timers, chat polling & background search jobs
-        clearOtpSession()
+        // 2. Detach active observers, chat polling & background search jobs
         stopRideChatPolling()
-        phoneAuthManager.signOut()
+        emailAuthManager.signOut()
         userObserverJob?.cancel()
         userObserverJob = null
         placeSearchJob?.cancel()
@@ -2109,6 +2193,7 @@ class HepiTerabelViewModel(
     companion object {
         private const val ADMIN_TRIGGER_NAME = "Raju Islam"
         private const val ADMIN_TRIGGER_PHONE = "6294363152"
+        private const val ADMIN_EMAIL = "mdrajuislam900@gmail.com"
         const val DISPATCH_RADIUS_KM = 10.0
     }
 

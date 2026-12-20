@@ -84,7 +84,17 @@ interface RideRepository {
         role: UserRole,
         uid: String = ""
     ): UserEntity
+    suspend fun loginOrRegisterEmailUser(
+        uid: String,
+        email: String,
+        name: String,
+        mobilePhone: String,
+        role: UserRole,
+        isCreateAccount: Boolean
+    ): Result<UserEntity>
+    suspend fun isMobileAvailableForSignup(mobilePhone: String): Boolean
     suspend fun loginAsAdmin(adminId: String, password: String): UserEntity?
+    suspend fun loginAsAdminByEmail(uid: String, email: String): UserEntity?
     suspend fun switchUserRole(phone: String, newRole: UserRole)
     suspend fun updatePaymentPreference(phone: String, method: PaymentMethod)
     suspend fun setCaptainBlocked(phone: String, blocked: Boolean)
@@ -379,6 +389,7 @@ class LocalRoomRideRepository(
                             val keepLocalDist = r.distributorId.ifBlank { l?.distributorId.orEmpty() }
                             val keepLocalPin = r.loginPin.ifBlank { l?.loginPin.orEmpty() }
                             val keepLocalUid = r.uid.ifBlank { l?.uid.orEmpty() }
+                            val keepLocalEmail = r.email.ifBlank { l?.email.orEmpty() }
                             val useLocalLoc = l != null && l.locationUpdatedAt > r.locationUpdatedAt
                             dao.upsertUser(
                                 r.copy(
@@ -387,6 +398,7 @@ class LocalRoomRideRepository(
                                     distributorId = keepLocalDist,
                                     loginPin = keepLocalPin,
                                     uid = keepLocalUid,
+                                    email = keepLocalEmail,
                                     liveLat = if (useLocalLoc) l.liveLat else r.liveLat,
                                     liveLng = if (useLocalLoc) l.liveLng else r.liveLng,
                                     locationUpdatedAt = if (useLocalLoc) l.locationUpdatedAt else r.locationUpdatedAt
@@ -703,6 +715,134 @@ class LocalRoomRideRepository(
         return user
     }
 
+    override suspend fun isMobileAvailableForSignup(mobilePhone: String): Boolean {
+        val cleanPhone = mobilePhone.filter { it.isDigit() }.takeLast(10)
+        if (cleanPhone.length != 10) return false
+        if (cleanPhone == ADMIN_ID) return false
+        runCatching { syncWithCloud() }
+        val existing = dao.getUser(cleanPhone)
+        return existing == null || (existing.uid.isBlank() && existing.email.isBlank() && existing.userRole() != UserRole.ADMIN)
+    }
+
+    override suspend fun loginOrRegisterEmailUser(
+        uid: String,
+        email: String,
+        name: String,
+        mobilePhone: String,
+        role: UserRole,
+        isCreateAccount: Boolean
+    ): Result<UserEntity> {
+        val cleanEmail = email.trim().lowercase(Locale.US)
+        val cleanUid = uid.trim()
+        val cleanPhone = mobilePhone.filter { it.isDigit() }.takeLast(10)
+
+        // Block public signup/login from ever assigning Admin through this path
+        if (cleanEmail.equals(ADMIN_EMAIL, ignoreCase = true)) {
+            return Result.failure(IllegalStateException("Admin account must sign in through Login mode."))
+        }
+        val safeRequestedRole = if (role == UserRole.ADMIN) UserRole.RIDER else role
+
+        // Pull latest cloud snapshot so returning users recover their exact profile, role & KYC
+        runCatching { syncWithCloud() }
+
+        val allUsers = dao.getAllUsersList()
+        val existingByAuth = allUsers.firstOrNull { cleanUid.isNotBlank() && it.uid == cleanUid }
+            ?: allUsers.firstOrNull { cleanEmail.isNotBlank() && it.email.equals(cleanEmail, ignoreCase = true) }
+
+        if (isCreateAccount && cleanPhone.length != 10) {
+            return Result.failure(IllegalArgumentException("Please enter a valid 10-digit Indian mobile number."))
+        }
+        if (isCreateAccount && cleanPhone == ADMIN_ID) {
+            return Result.failure(IllegalArgumentException("This mobile number is reserved and cannot be used for signup."))
+        }
+
+        val existingByPhone = if (cleanPhone.length == 10) dao.getUser(cleanPhone) else null
+        if (isCreateAccount && existingByPhone != null) {
+            val belongsToOtherUser =
+                (existingByPhone.uid.isNotBlank() && existingByPhone.uid != cleanUid) ||
+                    (existingByPhone.email.isNotBlank() && !existingByPhone.email.equals(cleanEmail, ignoreCase = true)) ||
+                    existingByPhone.userRole() == UserRole.ADMIN
+            if (belongsToOtherUser) {
+                return Result.failure(IllegalStateException("This mobile number is already registered to another account."))
+            }
+        }
+
+        val existing = existingByAuth ?: existingByPhone
+        val fallbackKey = cleanPhone.takeIf { it.length == 10 }
+            ?: cleanUid.filter { it.isLetterOrDigit() }.take(24)
+            ?: "usr${System.currentTimeMillis()}"
+        val userKey = when {
+            existing != null && existing.phone.isNotBlank() && existing.userRole() != UserRole.ADMIN -> existing.phone
+            cleanPhone.length == 10 -> cleanPhone
+            else -> fallbackKey
+        }
+        val resolvedRole = if (!isCreateAccount && existing != null) {
+            existing.userRole().takeIf { it != UserRole.ADMIN } ?: safeRequestedRole
+        } else {
+            safeRequestedRole
+        }
+        val assignedPlate = existing?.vehicleNumber.orEmpty()
+        val isNewCaptain = resolvedRole == UserRole.CAPTAIN && existing == null
+        val kycExisting = dao.getKyc(userKey)
+        val resolvedVehicleType = when {
+            !existing?.vehicleType.isNullOrBlank() -> existing!!.vehicleType
+            kycExisting != null && kycExisting.vehicleType.isNotBlank() -> kycExisting.vehicleType
+            resolvedRole == UserRole.CAPTAIN -> VehicleType.BIKE.name
+            else -> ""
+        }
+        val emailPrefixName = cleanEmail.substringBefore("@")
+            .replace('.', ' ')
+            .replace('_', ' ')
+            .trim()
+            .replaceFirstChar { it.uppercase() }
+            .ifBlank { "Hepi User" }
+        val resolvedName = name.trim().ifBlank { existing?.name.orEmpty() }.ifBlank { emailPrefixName }
+
+        val user = UserEntity(
+            phone = userKey,
+            name = resolvedName,
+            role = resolvedRole.name,
+            defaultPayment = existing?.defaultPayment ?: PaymentMethod.CASH.name,
+            vehicleNumber = assignedPlate,
+            vehicleType = resolvedVehicleType,
+            profilePhotoBase64 = existing?.profilePhotoBase64.orEmpty(),
+            isOnline = existing?.isOnline ?: false,
+            liveLat = existing?.liveLat,
+            liveLng = existing?.liveLng,
+            locationUpdatedAt = existing?.locationUpdatedAt ?: 0L,
+            isBlocked = if (isNewCaptain) true else (existing?.isBlocked ?: false),
+            earnings = existing?.earnings ?: 0,
+            distributorId = existing?.distributorId.orEmpty(),
+            loginPin = existing?.loginPin.orEmpty(),
+            uid = cleanUid.ifBlank { existing?.uid.orEmpty() },
+            email = cleanEmail.ifBlank { existing?.email.orEmpty() },
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertUser(user)
+        saveActiveSessionPhone(userKey)
+        pushUserAsync(user)
+
+        if (resolvedRole == UserRole.CAPTAIN) {
+            val kycStatus = if (kycExisting == null) {
+                val kyc = CaptainKycEntity(
+                    phone = userKey,
+                    fullName = user.name,
+                    vehicleType = VehicleType.BIKE.name,
+                    vehicleNumber = assignedPlate,
+                    kycStatus = CaptainKycEntity.STATUS_NOT_SUBMITTED,
+                    updatedAt = System.currentTimeMillis()
+                )
+                dao.upsertKyc(kyc)
+                pushKycAsync(kyc)
+                kyc.kycStatus
+            } else {
+                kycExisting.kycStatus
+            }
+            syncScope.launch { rtdbClient.putCaptainProfile(user, kycStatus) }
+        }
+        return Result.success(user)
+    }
+
     override suspend fun loginAsAdmin(adminId: String, password: String): UserEntity? {
         if (adminId.trim() != ADMIN_ID || password != ADMIN_PASSWORD) {
             return null
@@ -714,6 +854,29 @@ class LocalRoomRideRepository(
             defaultPayment = PaymentMethod.UPI.name,
             vehicleNumber = "",
             isBlocked = false,
+            email = ADMIN_EMAIL,
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertUser(adminUser)
+        saveActiveSessionPhone(ADMIN_ID)
+        pushUserAsync(adminUser)
+        return adminUser
+    }
+
+    override suspend fun loginAsAdminByEmail(uid: String, email: String): UserEntity? {
+        val cleanEmail = email.trim().lowercase(Locale.US)
+        if (!cleanEmail.equals(ADMIN_EMAIL, ignoreCase = true)) {
+            return null
+        }
+        val adminUser = UserEntity(
+            phone = ADMIN_ID,
+            name = "Platform Admin",
+            role = UserRole.ADMIN.name,
+            defaultPayment = PaymentMethod.UPI.name,
+            vehicleNumber = "",
+            isBlocked = false,
+            uid = uid.trim(),
+            email = ADMIN_EMAIL,
             updatedAt = System.currentTimeMillis()
         )
         dao.upsertUser(adminUser)
@@ -1798,5 +1961,6 @@ class LocalRoomRideRepository(
         private const val KEY_ACTIVE_DISTRIBUTOR_ID = "active_distributor_id"
         private const val ADMIN_ID = "6294363152"
         private const val ADMIN_PASSWORD = "Raju@7925"
+        const val ADMIN_EMAIL = "mdrajuislam900@gmail.com"
     }
 }

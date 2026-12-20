@@ -1,0 +1,211 @@
+package com.example.data.remote
+
+import android.content.Context
+import android.util.Patterns
+import com.example.HepiTerabelApplication
+import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.FirebaseTooManyRequestsException
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
+import com.google.firebase.auth.FirebaseAuthWeakPasswordException
+import com.google.firebase.auth.UserProfileChangeRequest
+
+data class AuthenticatedEmailUser(
+    val uid: String,
+    val email: String,
+    val displayName: String
+)
+
+sealed class EmailAuthResult {
+    data class Success(val user: AuthenticatedEmailUser) : EmailAuthResult()
+    data class Error(val message: String) : EmailAuthResult()
+}
+
+/**
+ * Handles free-tier Firebase Email/Password Authentication (works on the Spark plan
+ * with zero Blaze billing or SMS quota requirements).
+ */
+class FirebaseEmailAuthManager {
+
+    private fun ensureFirebaseAuth(context: Context): FirebaseAuth {
+        val firebaseApp = HepiTerabelApplication.ensureFirebaseInitialized(context)
+            ?: return FirebaseAuth.getInstance()
+        return FirebaseAuth.getInstance(firebaseApp)
+    }
+
+    fun signIn(
+        context: Context,
+        rawEmail: String,
+        rawPassword: String,
+        onResult: (EmailAuthResult) -> Unit
+    ) {
+        val email = rawEmail.trim()
+        val password = rawPassword
+
+        if (!Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
+            onResult(EmailAuthResult.Error("Please enter a valid email address."))
+            return
+        }
+        if (password.isBlank()) {
+            onResult(EmailAuthResult.Error("Please enter your password."))
+            return
+        }
+
+        val auth = try {
+            ensureFirebaseAuth(context)
+        } catch (e: Exception) {
+            onResult(
+                EmailAuthResult.Error(
+                    e.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Could not connect to Firebase Authentication. Please check google-services.json."
+                )
+            )
+            return
+        }
+
+        auth.signInWithEmailAndPassword(email, password)
+            .addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    val user = task.result?.user
+                    if (user != null) {
+                        onResult(
+                            EmailAuthResult.Success(
+                                AuthenticatedEmailUser(
+                                    uid = user.uid,
+                                    email = user.email.orEmpty().ifBlank { email },
+                                    displayName = user.displayName.orEmpty()
+                                )
+                            )
+                        )
+                    } else {
+                        onResult(EmailAuthResult.Error("Signed in, but user details could not be loaded."))
+                    }
+                } else {
+                    onResult(EmailAuthResult.Error(mapAuthError(task.exception)))
+                }
+            }
+    }
+
+    fun createAccount(
+        context: Context,
+        rawName: String,
+        rawEmail: String,
+        rawPassword: String,
+        onResult: (EmailAuthResult) -> Unit
+    ) {
+        val name = rawName.trim()
+        val email = rawEmail.trim()
+        val password = rawPassword
+
+        if (name.length < 2) {
+            onResult(EmailAuthResult.Error("Please enter your full name."))
+            return
+        }
+        if (!Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
+            onResult(EmailAuthResult.Error("Please enter a valid email address."))
+            return
+        }
+        if (password.length < 6) {
+            onResult(EmailAuthResult.Error("Password must be at least 6 characters."))
+            return
+        }
+
+        val auth = try {
+            ensureFirebaseAuth(context)
+        } catch (e: Exception) {
+            onResult(
+                EmailAuthResult.Error(
+                    e.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Could not connect to Firebase Authentication. Please check google-services.json."
+                )
+            )
+            return
+        }
+
+        auth.createUserWithEmailAndPassword(email, password)
+            .addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    val user = task.result?.user
+                    if (user != null) {
+                        val profileUpdate = UserProfileChangeRequest.Builder()
+                            .setDisplayName(name)
+                            .build()
+                        user.updateProfile(profileUpdate)
+                            .addOnCompleteListener {
+                                onResult(
+                                    EmailAuthResult.Success(
+                                        AuthenticatedEmailUser(
+                                            uid = user.uid,
+                                            email = user.email.orEmpty().ifBlank { email },
+                                            displayName = name
+                                        )
+                                    )
+                                )
+                            }
+                    } else {
+                        onResult(EmailAuthResult.Error("Account created, but user details could not be loaded."))
+                    }
+                } else {
+                    onResult(EmailAuthResult.Error(mapAuthError(task.exception)))
+                }
+            }
+    }
+
+    fun signOut() {
+        runCatching {
+            FirebaseAuth.getInstance().signOut()
+        }
+    }
+
+    private fun mapAuthError(exception: Throwable?): String {
+        if (exception is FirebaseTooManyRequestsException) {
+            return "Too many attempts right now. Please wait a few minutes and try again."
+        }
+        if (exception is FirebaseNetworkException) {
+            return "Network error. Please check your internet connection and try again."
+        }
+        if (exception is FirebaseAuthUserCollisionException) {
+            return "An account with this email already exists. Switch to Login to sign in."
+        }
+        if (exception is FirebaseAuthWeakPasswordException) {
+            return "Password is too weak. Please use at least 6 characters."
+        }
+        if (exception is FirebaseAuthInvalidUserException) {
+            return "No account found for this email. Switch to Create Account to sign up."
+        }
+        if (exception is FirebaseAuthInvalidCredentialsException) {
+            return when (exception.errorCode) {
+                "ERROR_INVALID_EMAIL" -> "Please enter a valid email address."
+                "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" ->
+                    "Incorrect email or password. Please try again."
+                else -> "Invalid email or password. Please check your details."
+            }
+        }
+        if (exception is FirebaseAuthException) {
+            return when (exception.errorCode) {
+                "ERROR_INVALID_EMAIL" -> "Please enter a valid email address."
+                "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" ->
+                    "Incorrect email or password. Please try again."
+                "ERROR_USER_NOT_FOUND" ->
+                    "No account found for this email. Switch to Create Account to sign up."
+                "ERROR_USER_DISABLED" ->
+                    "This account has been disabled. Please contact Hepi Terabel support."
+                "ERROR_EMAIL_ALREADY_IN_USE" ->
+                    "An account with this email already exists. Switch to Login to sign in."
+                "ERROR_WEAK_PASSWORD" ->
+                    "Password is too weak. Please use at least 6 characters."
+                "ERROR_OPERATION_NOT_ALLOWED" ->
+                    "Email/Password sign-in is disabled in Firebase Console. Enable Authentication → Sign-in method → Email/Password."
+                "ERROR_TOO_MANY_REQUESTS" ->
+                    "Too many attempts right now. Please wait a few minutes and try again."
+                else -> exception.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Authentication failed. Please try again."
+            }
+        }
+        return exception?.localizedMessage?.takeIf { it.isNotBlank() }
+            ?: "Authentication failed. Please try again."
+    }
+}
