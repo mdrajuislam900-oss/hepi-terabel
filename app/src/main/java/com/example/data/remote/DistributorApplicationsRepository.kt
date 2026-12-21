@@ -278,8 +278,11 @@ class DistributorApplicationsRepository(
         return try {
             when (val result = rtdbClient.patchDistributorApplicationStatus(target, normalizedStatus)) {
                 is FetchResult.Success -> {
+                    val isRejected = normalizedStatus.equals(DistributorApplication.STATUS_REJECTED, ignoreCase = true)
                     cachedApplications = cachedApplications + (cleanId to target.copy(
                         status = normalizedStatus,
+                        distributorId = if (isRejected) "" else target.distributorId,
+                        distributorPassword = if (isRejected) "" else target.distributorPassword,
                         updatedAtMillis = System.currentTimeMillis()
                     ))
                     Result.success(Unit)
@@ -347,6 +350,8 @@ class DistributorApplicationsRepository(
                     val updated = target.copy(
                         status = DistributorApplication.STATUS_REJECTED,
                         kycStatus = DistributorApplication.KYC_REJECTED,
+                        distributorId = "",
+                        distributorPassword = "",
                         docStatuses = updatedStatuses,
                         updatedAtMillis = System.currentTimeMillis()
                     )

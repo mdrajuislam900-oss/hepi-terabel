@@ -920,6 +920,11 @@ class HepiTerabelViewModel(
             result
                 .onSuccess {
                     startObservingDistributorApplications(forceRestart = true)
+                    if (normalized.equals(DistributorApplication.STATUS_REJECTED, ignoreCase = true) ||
+                        normalized.equals(DistributorApplication.STATUS_APPROVED, ignoreCase = true)
+                    ) {
+                        viewModelScope.launch { repository.syncWithCloud() }
+                    }
                     emitMessage("Application marked as $normalized")
                 }
                 .onFailure { err ->
@@ -957,6 +962,7 @@ class HepiTerabelViewModel(
                 .onSuccess {
                     onError(null)
                     startObservingDistributorApplications(forceRestart = true)
+                    viewModelScope.launch { repository.syncWithCloud() }
                     emitMessage("Account verified & activated ($cleanDistId)")
                 }
                 .onFailure { err ->
@@ -980,6 +986,7 @@ class HepiTerabelViewModel(
             result
                 .onSuccess { updated ->
                     startObservingDistributorApplications(forceRestart = true)
+                    viewModelScope.launch { repository.syncWithCloud() }
                     val currentLookup = _distributorKycLookupState.value
                     if (currentLookup is DistributorKycLookupState.Found && currentLookup.application.id == applicationId) {
                         _distributorKycLookupState.value = DistributorKycLookupState.Found(updated)
@@ -1221,6 +1228,51 @@ class HepiTerabelViewModel(
                 if (rate == null) "${distributor.name} reset to global default commission"
                 else "${distributor.name} commission set to ${formatPercent(rate)}"
             )
+        }
+        return null
+    }
+
+    fun updateDistributorDetails(
+        distributor: DistributorEntity,
+        name: String,
+        phone: String,
+        area: String,
+        username: String,
+        password: String,
+        commissionRate: Double?
+    ): String? {
+        val cleanName = name.trim()
+        val cleanPhone = phone.filter { it.isDigit() }
+        val cleanArea = area.trim()
+        val cleanUsername = username.trim()
+        val cleanPassword = password.trim()
+        when {
+            cleanName.length < 2 -> return "Enter Distributor Name"
+            cleanPhone.isNotEmpty() && cleanPhone.length < 10 -> return "Phone must be 10 digits or left blank"
+            cleanUsername.length < 3 -> return "Distributor ID must be at least 3 characters"
+            cleanPassword.length < 4 -> return "Password must be at least 4 characters"
+            commissionRate != null && (commissionRate.isNaN() || commissionRate < 0.0 || commissionRate > 50.0) ->
+                return "Commission rate must be between 0% and 50%"
+        }
+        val duplicate = uiState.value.allDistributors.any {
+            it.id != distributor.id &&
+                (it.username.equals(cleanUsername, ignoreCase = true) ||
+                    it.id.equals(cleanUsername, ignoreCase = true))
+        }
+        if (duplicate) {
+            return "Distributor ID '$cleanUsername' is already used by another account"
+        }
+        viewModelScope.launch {
+            repository.updateDistributorDetails(
+                id = distributor.id,
+                name = cleanName,
+                phone = cleanPhone,
+                area = cleanArea,
+                username = cleanUsername,
+                password = cleanPassword,
+                commissionRate = commissionRate
+            )
+            emitMessage("Updated '$cleanName' ($cleanUsername) & synced to Firebase!")
         }
         return null
     }

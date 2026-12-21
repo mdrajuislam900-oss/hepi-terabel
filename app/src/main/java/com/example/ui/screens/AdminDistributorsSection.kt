@@ -1,7 +1,12 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,12 +32,16 @@ import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Percent
 import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -60,7 +69,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -113,11 +124,20 @@ fun AdminDistributorsListContent(
     onDeleteDistributor: (DistributorEntity) -> Unit,
     onMarkWithdrawalPaid: (DistributorWithdrawalEntity) -> Unit,
     onRejectWithdrawal: (DistributorWithdrawalEntity) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onUpdateDistributorDetails: (
+        distributor: DistributorEntity,
+        name: String,
+        phone: String,
+        area: String,
+        username: String,
+        password: String,
+        commissionRate: Double?
+    ) -> String? = { dist, _, _, _, _, _, rate -> onUpdateDistributorCommissionRate(dist, rate) }
 ) {
     var activeSection by remember { mutableStateOf(DistributorAdminSection.ACCOUNTS) }
     var showCreateDialog by remember { mutableStateOf(false) }
-    var editRateTarget by remember { mutableStateOf<DistributorEntity?>(null) }
+    var editTarget by remember { mutableStateOf<DistributorEntity?>(null) }
     var deleteTarget by remember { mutableStateOf<DistributorEntity?>(null) }
     var rejectTarget by remember { mutableStateOf<DistributorWithdrawalEntity?>(null) }
 
@@ -308,7 +328,7 @@ fun AdminDistributorsListContent(
                             globalDefaultCommission = defaultCommissionPercent,
                             teamCount = teamMembers.size,
                             onlineCount = onlineCount,
-                            onEditRate = { editRateTarget = dist },
+                            onEditDetails = { editTarget = dist },
                             onToggleStatus = { onToggleDistributorStatus(dist) },
                             onDeleteClick = { deleteTarget = dist }
                         )
@@ -340,15 +360,15 @@ fun AdminDistributorsListContent(
         )
     }
 
-    editRateTarget?.let { target ->
-        EditDistributorCommissionDialog(
+    editTarget?.let { target ->
+        EditDistributorDialog(
             distributor = target,
             globalDefaultCommission = defaultCommissionPercent,
-            onDismiss = { editRateTarget = null },
-            onSubmit = { newRate ->
-                val err = onUpdateDistributorCommissionRate(target, newRate)
+            onDismiss = { editTarget = null },
+            onSubmit = { name, phone, area, username, password, newRate ->
+                val err = onUpdateDistributorDetails(target, name, phone, area, username, password, newRate)
                 if (err == null) {
-                    editRateTarget = null
+                    editTarget = null
                 }
                 err
             }
@@ -466,7 +486,7 @@ private fun GlobalDistributorCommissionCard(
                         color = BrandBlack
                     )
                     Text(
-                        text = "Used when a Distributor has no custom rate",
+                        text = "Default 5% · Synced to /settings/defaultDistributorCommissionPercent",
                         style = MaterialTheme.typography.labelSmall,
                         color = BrandMuted
                     )
@@ -766,18 +786,32 @@ private fun DistributorWithdrawalAdminCard(
     }
 }
 
+private fun copyDistributorText(context: Context, label: String, value: String, toastMessage: String) {
+    val clean = value.trim()
+    if (clean.isEmpty()) return
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    clipboard?.setPrimaryClip(ClipData.newPlainText(label, clean))
+    Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
+}
+
+private fun generateDistributorPassword(): String = "HT@${(1000..9999).random()}"
+
 @Composable
 private fun DistributorAdminCard(
     distributor: DistributorEntity,
     globalDefaultCommission: Double,
     teamCount: Int,
     onlineCount: Int,
-    onEditRate: () -> Unit,
+    onEditDetails: () -> Unit,
     onToggleStatus: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
+    val context = LocalContext.current
+    var showPassword by remember(distributor.id) { mutableStateOf(false) }
     val effectiveRate = distributor.effectiveCommissionRate(globalDefaultCommission)
     val isCustomRate = distributor.commissionRate != null
+    val displayUsername = distributor.username.trim().ifBlank { distributor.id }
+    val displayPassword = distributor.password.trim()
 
     Surface(
         modifier = Modifier
@@ -804,7 +838,6 @@ private fun DistributorAdminCard(
                 val displayName = distributor.name.trim()
                     .ifBlank { distributor.username.trim() }
                     .ifBlank { distributor.id }
-                val displayUsername = distributor.username.trim().ifBlank { distributor.id }
                 Box(
                     modifier = Modifier
                         .size(46.dp)
@@ -833,7 +866,30 @@ private fun DistributorAdminCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        MonoBadge(text = displayUsername)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    copyDistributorText(
+                                        context = context,
+                                        label = "Distributor ID",
+                                        value = displayUsername,
+                                        toastMessage = "Distributor ID copied"
+                                    )
+                                }
+                                .padding(end = 4.dp)
+                                .testTag("admin_distributor_copy_id_badge_${distributor.id}")
+                        ) {
+                            MonoBadge(text = displayUsername)
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy Distributor ID $displayUsername",
+                                tint = BrandMuted,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = if (distributor.isActive) StatusGreenSoft else StatusRedSoft
@@ -901,6 +957,131 @@ private fun DistributorAdminCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+
+            // Credentials Strip (ID & Password with view/copy)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = BrandYellowSoft.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, BrandYellow.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Key,
+                            contentDescription = null,
+                            tint = BrandBlack,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Distributor ID",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BrandMuted
+                            )
+                            Text(
+                                text = displayUsername,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                fontWeight = FontWeight.Bold,
+                                color = BrandBlack,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                copyDistributorText(
+                                    context = context,
+                                    label = "Distributor ID",
+                                    value = displayUsername,
+                                    toastMessage = "Distributor ID copied"
+                                )
+                            },
+                            modifier = Modifier.testTag("admin_distributor_copy_id_${distributor.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy Distributor ID for ${distributor.name}",
+                                tint = BrandBlack,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = BrandBlack,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Password",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BrandMuted
+                            )
+                            Text(
+                                text = if (showPassword) {
+                                    displayPassword.ifBlank { "Not set" }
+                                } else {
+                                    if (displayPassword.isBlank()) "Not set" else "••••••••"
+                                },
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                fontWeight = FontWeight.Bold,
+                                color = BrandBlack,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = { showPassword = !showPassword },
+                            modifier = Modifier.testTag("admin_distributor_toggle_pw_${distributor.id}")
+                        ) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showPassword) "Hide password" else "Show password",
+                                tint = BrandBlack,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (displayPassword.isNotBlank()) {
+                                    copyDistributorText(
+                                        context = context,
+                                        label = "Distributor Password",
+                                        value = displayPassword,
+                                        toastMessage = "Password copied"
+                                    )
+                                }
+                            },
+                            enabled = displayPassword.isNotBlank(),
+                            modifier = Modifier.testTag("admin_distributor_copy_pw_${distributor.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy password for ${distributor.name}",
+                                tint = if (displayPassword.isNotBlank()) BrandBlack else BrandMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -994,12 +1175,12 @@ private fun DistributorAdminCard(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
-                        onClick = onEditRate,
+                        onClick = onEditDetails,
                         modifier = Modifier.testTag("admin_distributor_edit_rate_${distributor.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Edit,
-                            contentDescription = "Edit commission rate for ${distributor.name}",
+                            contentDescription = "Edit distributor details and credentials for ${distributor.name}",
                             tint = BrandBlack,
                             modifier = Modifier.size(20.dp)
                         )
@@ -1022,12 +1203,26 @@ private fun DistributorAdminCard(
 }
 
 @Composable
-private fun EditDistributorCommissionDialog(
+private fun EditDistributorDialog(
     distributor: DistributorEntity,
     globalDefaultCommission: Double,
     onDismiss: () -> Unit,
-    onSubmit: (Double?) -> String?
+    onSubmit: (
+        name: String,
+        phone: String,
+        area: String,
+        username: String,
+        password: String,
+        commissionRate: Double?
+    ) -> String?
 ) {
+    val context = LocalContext.current
+    var name by remember { mutableStateOf(distributor.name) }
+    var phone by remember { mutableStateOf(distributor.phone.filter { it.isDigit() }.takeLast(10)) }
+    var area by remember { mutableStateOf(distributor.area) }
+    var username by remember { mutableStateOf(distributor.username.ifBlank { distributor.id }) }
+    var password by remember { mutableStateOf(distributor.password) }
+    var passwordVisible by remember { mutableStateOf(false) }
     var rateText by remember {
         mutableStateOf(
             distributor.commissionRate?.let {
@@ -1037,33 +1232,235 @@ private fun EditDistributorCommissionDialog(
     }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Commission Rate — ${distributor.name}",
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Set a custom commission % per completed ride by their linked Captains. Leave blank to use the global default (${formatPercent(globalDefaultCommission)}).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = BrandMuted
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            shape = RoundedCornerShape(26.dp),
+            color = SurfaceCard,
+            shadowElevation = 8.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(BrandBlack),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Edit Distributor",
+                            tint = BrandYellow,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Edit Distributor",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = BrandBlack
+                        )
+                        Text(
+                            text = "Syncs profile, ID, password & rate to Firebase RTDB",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = BrandMuted
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it; errorMsg = null },
+                    label = { Text("Distributor Name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BrandBlack,
+                        unfocusedBorderColor = OutlineLight
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dist_edit_name_input")
                 )
+
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = {
+                        phone = it.filter { c -> c.isDigit() }.take(10)
+                        errorMsg = null
+                    },
+                    label = { Text("Phone Number (Optional)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BrandBlack,
+                        unfocusedBorderColor = OutlineLight
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dist_edit_phone_input")
+                )
+
+                OutlinedTextField(
+                    value = area,
+                    onValueChange = { area = it; errorMsg = null },
+                    label = { Text("Area / Zone (Optional)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BrandBlack,
+                        unfocusedBorderColor = OutlineLight
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dist_edit_area_input")
+                )
+
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it.replace(" ", ""); errorMsg = null },
+                    label = { Text("Distributor ID (Username)") },
+                    singleLine = true,
+                    trailingIcon = {
+                        IconButton(
+                            onClick = {
+                                copyDistributorText(
+                                    context = context,
+                                    label = "Distributor ID",
+                                    value = username,
+                                    toastMessage = "Distributor ID copied"
+                                )
+                            },
+                            modifier = Modifier.testTag("dist_edit_copy_username")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy Distributor ID",
+                                tint = BrandBlack,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BrandBlack,
+                        unfocusedBorderColor = OutlineLight
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dist_edit_username_input")
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it; errorMsg = null },
+                        label = { Text("Password") },
+                        singleLine = true,
+                        visualTransformation = if (passwordVisible) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { passwordVisible = !passwordVisible }
+                                ) {
+                                    Icon(
+                                        imageVector = if (passwordVisible) {
+                                            Icons.Rounded.VisibilityOff
+                                        } else {
+                                            Icons.Rounded.Visibility
+                                        },
+                                        contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        copyDistributorText(
+                                            context = context,
+                                            label = "Distributor Password",
+                                            value = password,
+                                            toastMessage = "Password copied"
+                                        )
+                                    },
+                                    enabled = password.isNotBlank(),
+                                    modifier = Modifier.testTag("dist_edit_copy_password")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy password",
+                                        tint = if (password.isNotBlank()) BrandBlack else BrandMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = BrandBlack,
+                            unfocusedBorderColor = OutlineLight
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dist_edit_password_input")
+                    )
+
+                    TextButton(
+                        onClick = {
+                            password = generateDistributorPassword()
+                            passwordVisible = true
+                            errorMsg = null
+                        },
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("dist_edit_generate_password")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = BrandBlack,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Generate New Password",
+                            color = BrandBlack,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = rateText,
                     onValueChange = {
                         rateText = it.filter { c -> c.isDigit() || c == '.' }.take(5)
                         errorMsg = null
                     },
-                    label = { Text("Commission Rate (%)") },
+                    label = { Text("Custom Commission Rate (%) — Optional") },
                     placeholder = { Text("Default: ${formatPercent(globalDefaultCommission)}") },
                     suffix = { Text("%") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = BrandBlack,
                         unfocusedBorderColor = OutlineLight
@@ -1072,12 +1469,16 @@ private fun EditDistributorCommissionDialog(
                         .fillMaxWidth()
                         .testTag("dist_edit_rate_input")
                 )
-                if (distributor.commissionRate != null) {
+
+                if (distributor.commissionRate != null || rateText.isNotBlank()) {
                     TextButton(
                         onClick = {
-                            errorMsg = onSubmit(null)
+                            rateText = ""
+                            errorMsg = null
                         },
-                        modifier = Modifier.height(48.dp)
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("dist_edit_reset_rate")
                     ) {
                         Text(
                             text = "Reset to Global Default (${formatPercent(globalDefaultCommission)})",
@@ -1085,47 +1486,65 @@ private fun EditDistributorCommissionDialog(
                         )
                     }
                 }
+
                 errorMsg?.let { err ->
-                    Text(
-                        text = err,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = StatusRed
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = StatusRedSoft,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = StatusRed,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        Text("Cancel", color = BrandBlack)
+                    }
+                    Button(
+                        onClick = {
+                            val trimmed = rateText.trim()
+                            val parsedRate = if (trimmed.isEmpty()) {
+                                null
+                            } else {
+                                trimmed.toDoubleOrNull() ?: run {
+                                    errorMsg = "Enter a valid percentage (0–50)"
+                                    return@Button
+                                }
+                            }
+                            errorMsg = onSubmit(name, phone, area, username, password, parsedRate)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BrandBlack,
+                            contentColor = BrandYellow
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("dist_edit_rate_save")
+                    ) {
+                        Text("Save Changes", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val trimmed = rateText.trim()
-                    if (trimmed.isEmpty()) {
-                        errorMsg = onSubmit(null)
-                    } else {
-                        val parsed = trimmed.toDoubleOrNull()
-                        if (parsed == null) {
-                            errorMsg = "Enter a valid percentage (0–50)"
-                        } else {
-                            errorMsg = onSubmit(parsed)
-                        }
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = BrandBlack,
-                    contentColor = BrandYellow
-                ),
-                modifier = Modifier
-                    .height(48.dp)
-                    .testTag("dist_edit_rate_save")
-            ) {
-                Text("Save Rate", fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
         }
-    )
+    }
 }
 
 @Composable

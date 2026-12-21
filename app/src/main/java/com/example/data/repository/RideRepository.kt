@@ -176,6 +176,15 @@ interface RideRepository {
         commissionRate: Double? = null
     ): DistributorEntity
     suspend fun updateDistributorCommissionRate(id: String, commissionRate: Double?)
+    suspend fun updateDistributorDetails(
+        id: String,
+        name: String,
+        phone: String,
+        area: String,
+        username: String,
+        password: String,
+        commissionRate: Double?
+    )
     suspend fun setDistributorStatus(id: String, active: Boolean)
     suspend fun deleteDistributor(id: String)
     suspend fun requestDistributorWithdrawal(
@@ -1758,6 +1767,56 @@ class LocalRoomRideRepository(
         dao.updateDistributorCommissionRate(id, normalizedRate, now)
         syncScope.launch {
             handleWriteResult(rtdbClient.patchDistributorCommissionRate(id, normalizedRate, now))
+        }
+    }
+
+    override suspend fun updateDistributorDetails(
+        id: String,
+        name: String,
+        phone: String,
+        area: String,
+        username: String,
+        password: String,
+        commissionRate: Double?
+    ) {
+        val existing = dao.getDistributorById(id) ?: return
+        val now = System.currentTimeMillis()
+        val normalizedRate = commissionRate?.let { roundToTwoDecimals(it.coerceIn(0.0, 50.0)) }
+        val cleanUsername = username.trim()
+        val cleanPassword = password.trim()
+        val cleanName = name.trim().ifBlank { cleanUsername }
+        val cleanPhone = phone.filter { it.isDigit() }.takeLast(10)
+        val cleanArea = area.trim()
+
+        val updated = existing.copy(
+            name = cleanName,
+            phone = cleanPhone,
+            area = cleanArea,
+            username = cleanUsername,
+            password = cleanPassword,
+            commissionRate = normalizedRate,
+            updatedAt = now
+        )
+        dao.upsertDistributor(updated)
+        syncScope.launch {
+            handleWriteResult(
+                rtdbClient.patchDistributorDetails(
+                    id = id,
+                    name = cleanName,
+                    phone = cleanPhone,
+                    area = cleanArea,
+                    username = cleanUsername,
+                    password = cleanPassword,
+                    commissionRate = normalizedRate,
+                    updatedAt = now
+                )
+            )
+            rtdbClient.syncDistributorCredentialsToStatusNodes(
+                oldId = existing.id,
+                oldUsername = existing.username,
+                newUsername = cleanUsername,
+                newPassword = cleanPassword
+            )
         }
     }
 

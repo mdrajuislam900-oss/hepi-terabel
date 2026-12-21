@@ -497,6 +497,7 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                     onUpdateDefaultDistributorCommissionPercent = viewModel::updateDefaultDistributorCommissionPercent,
                     onCreateDistributor = viewModel::createDistributor,
                     onUpdateDistributorCommissionRate = viewModel::updateDistributorCommissionRate,
+                    onUpdateDistributorDetails = viewModel::updateDistributorDetails,
                     onToggleDistributorStatus = viewModel::toggleDistributorStatus,
                     onDeleteDistributor = viewModel::deleteDistributor,
                     onMarkDistributorWithdrawalPaid = viewModel::markDistributorWithdrawalPaid,

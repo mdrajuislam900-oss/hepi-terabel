@@ -613,6 +613,87 @@ class FirebaseRtdbClient(
     suspend fun putDistributor(distributor: DistributorEntity): FetchResult<Unit> =
         patchJson("distributors/${distributor.id}", distributor.toJson())
 
+    suspend fun patchDistributorDetails(
+        id: String,
+        name: String,
+        phone: String,
+        area: String,
+        username: String,
+        password: String,
+        commissionRate: Double?,
+        updatedAt: Long
+    ): FetchResult<Unit> =
+        patchJson(
+            "distributors/$id",
+            JSONObject().apply {
+                put("id", id)
+                put("name", name.trim())
+                put("phone", phone.trim())
+                put("area", area.trim())
+                put("username", username.trim())
+                put("distributorId", username.trim())
+                put("password", password.trim())
+                if (commissionRate != null) {
+                    put("commissionRate", commissionRate)
+                } else {
+                    put("commissionRate", JSONObject.NULL)
+                }
+                put("updatedAt", updatedAt)
+            }
+        )
+
+    suspend fun syncDistributorCredentialsToStatusNodes(
+        oldId: String,
+        oldUsername: String,
+        newUsername: String,
+        newPassword: String
+    ) {
+        val cleanOldId = oldId.trim()
+        val cleanOldUser = oldUsername.trim()
+        val cleanNewUser = newUsername.trim()
+        val cleanNewPass = newPassword.trim()
+        if (cleanNewUser.isBlank() || cleanNewPass.isBlank()) return
+        val now = System.currentTimeMillis()
+        val appsResult = getJson("distributor_applications")
+        val statusResult = getJson("distributor_status")
+        val payload = JSONObject().apply {
+            put("distributorId", cleanNewUser)
+            put("distributorPassword", cleanNewPass)
+            put("username", cleanNewUser)
+            put("password", cleanNewPass)
+            put("updatedAt", now)
+        }
+
+        fun matches(key: String, item: JSONObject): Boolean {
+            val dId = optFirstNonBlank(item, "distributorId", "distributor_id", "username", "id")
+            return listOf(cleanOldId, cleanOldUser, cleanNewUser).any { candidate ->
+                candidate.isNotBlank() &&
+                    (key.equals(candidate, ignoreCase = true) || dId.equals(candidate, ignoreCase = true))
+            }
+        }
+
+        (appsResult as? FetchResult.Success)?.data?.let { obj ->
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val item = obj.optJSONObject(key) ?: continue
+                if (isSafeRtdbKey(key) && matches(key, item)) {
+                    patchJson("distributor_applications/$key", payload)
+                }
+            }
+        }
+        (statusResult as? FetchResult.Success)?.data?.let { obj ->
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val item = obj.optJSONObject(key) ?: continue
+                if (isSafeRtdbKey(key) && matches(key, item)) {
+                    patchJson("distributor_status/$key", payload)
+                }
+            }
+        }
+    }
+
     suspend fun patchDistributorCommissionRate(
         id: String,
         commissionRate: Double?,
@@ -1150,23 +1231,23 @@ class FirebaseRtdbClient(
 
     private fun parseSettings(obj: JSONObject?): PlatformSettingsEntity? {
         if (obj == null) return null
+        val distRateKeys = arrayOf(
+            "defaultDistributorCommissionPercent",
+            "defaultDistributorCommission",
+            "distributorDefaultCommission",
+            "distributorCommissionPercent",
+            "distributor_commission_percent",
+            "default_distributor_commission_percent"
+        )
         val hasAny = obj.has("commissionPercent") ||
-            obj.has("defaultDistributorCommissionPercent") ||
+            distRateKeys.any { obj.has(it) } ||
             obj.has("adminUpiId") ||
             obj.has("merchantName")
         if (!hasAny) return null
-        val pct = if (obj.has("commissionPercent")) {
-            obj.optDouble("commissionPercent", DEFAULT_COMMISSION_PERCENT)
-                .takeIf { !it.isNaN() }?.coerceIn(0.0, 90.0) ?: DEFAULT_COMMISSION_PERCENT
-        } else {
-            DEFAULT_COMMISSION_PERCENT
-        }
-        val distDefaultPct = if (obj.has("defaultDistributorCommissionPercent")) {
-            obj.optDouble("defaultDistributorCommissionPercent", DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT)
-                .takeIf { !it.isNaN() }?.coerceIn(0.0, 50.0) ?: DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT
-        } else {
-            DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT
-        }
+        val pct = optNullableDouble(obj, "commissionPercent")
+            ?.coerceIn(0.0, 90.0) ?: DEFAULT_COMMISSION_PERCENT
+        val distDefaultPct = optNullableDouble(obj, *distRateKeys)
+            ?.coerceIn(0.0, 50.0) ?: DEFAULT_DISTRIBUTOR_COMMISSION_PERCENT
         val adminUpi = obj.optString("adminUpiId", DEFAULT_ADMIN_UPI_ID)
             .trim()
             .ifBlank { DEFAULT_ADMIN_UPI_ID }
@@ -1386,6 +1467,11 @@ class FirebaseRtdbClient(
             while (keys.hasNext()) {
                 val key = keys.next()
                 val item = obj.optJSONObject(key) ?: continue
+                val rawStatusLower = optFirstNonBlank(item, "status", "accountStatus", "account_status")
+                    .lowercase(Locale.US)
+                if (rawStatusLower in setOf("deleted", "removed", "rejected", "pending", "under_review", "under review")) {
+                    continue // Exclude deleted, pending, or rejected entries from active/approved Distributors list
+                }
                 val parsedStatus = parseDistributorActiveStatus(item, defaultActive = true)
                     ?: continue // Skip explicitly deleted/removed entries
 
@@ -1624,18 +1710,16 @@ class FirebaseRtdbClient(
                     )
                     registerAliases(matchIndex, key, distIdField, usernameField)
                 } else {
-                    // Only promote standalone /distributor_status entries that actually represent a distributor account
-                    // (avoid showing unapproved pending/rejected applications with no distributor credentials)
+                    // Only promote standalone /distributor_status entries that are approved/active (or disabled after provisioning)
+                    // AND already have BOTH Distributor ID/username AND password provisioned.
                     val rawStatusLower = optFirstNonBlank(item, "status", "accountStatus", "account_status")
                         .lowercase(Locale.US)
-                    val hasCredentials = distIdField.isNotBlank() || usernameField.isNotBlank()
-                    val isPendingOrRejectedAppOnly = !hasCredentials &&
-                        (rawStatusLower == "pending" || rawStatusLower == "rejected" || rawStatusLower == "under_review" || rawStatusLower == "under review")
-                    if (isPendingOrRejectedAppOnly) continue
-                    val isDistributorStatusRecord = hasCredentials ||
-                        rawStatusLower in setOf("active", "approved", "enabled", "inactive", "disabled", "suspended", "blocked", "deactivated") ||
-                        item.has("isActive") || item.has("active") || item.has("enabled")
-                    if (!isDistributorStatusRecord) continue
+                    if (rawStatusLower in setOf("deleted", "removed", "pending", "rejected", "under_review", "under review")) {
+                        continue
+                    }
+                    val hasProvisionedId = distIdField.isNotBlank() || usernameField.isNotBlank()
+                    val hasProvisionedPassword = passwordField.isNotBlank()
+                    if (!hasProvisionedId || !hasProvisionedPassword) continue
 
                     val candidateId = distIdField.takeIf { isSafeRtdbKey(it) }
                         ?: key.trim().takeIf { isSafeRtdbKey(it) }
@@ -1669,7 +1753,14 @@ class FirebaseRtdbClient(
             }
         }
 
-        return list.sortedByDescending { maxOf(it.createdAt, it.updatedAt) } to
+        // Only expose provisioned distributor accounts (ID/username AND password ready)
+        val provisioned = list.filter { dist ->
+            dist.id.isNotBlank() &&
+                dist.username.isNotBlank() &&
+                dist.password.isNotBlank()
+        }
+
+        return provisioned.sortedByDescending { maxOf(it.createdAt, it.updatedAt) } to
             earnings.sortedByDescending { it.timestamp }
     }
 
@@ -1923,11 +2014,29 @@ class FirebaseRtdbClient(
         newStatus: String
     ): FetchResult<Unit> {
         val now = System.currentTimeMillis()
+        val isRejected = newStatus.equals(DistributorApplication.STATUS_REJECTED, ignoreCase = true)
+        val isApproved = newStatus.equals(DistributorApplication.STATUS_APPROVED, ignoreCase = true)
         val payload = JSONObject().apply {
             put("status", newStatus)
+            if (isRejected) {
+                put("isActive", false)
+                put("distributorId", JSONObject.NULL)
+                put("distributorPassword", JSONObject.NULL)
+            } else if (isApproved) {
+                put("isActive", true)
+            }
             put("updatedAt", now)
         }
-        return patchApplicationNodes(application, payload)
+        val res = patchApplicationNodes(application, payload)
+        if (isRejected && application.distributorId.isNotBlank()) {
+            val sanitizedId = application.distributorId.trim()
+                .lowercase(Locale.US)
+                .replace(Regex("[^a-z0-9_-]"), "")
+            if (sanitizedId.isNotBlank()) deleteDistributor(sanitizedId)
+            val exactId = application.distributorId.trim()
+            if (isSafeRtdbKey(exactId) && exactId != sanitizedId) deleteDistributor(exactId)
+        }
+        return res
     }
 
     suspend fun patchDistributorApplicationCredentials(
@@ -1942,13 +2051,50 @@ class FirebaseRtdbClient(
             put("kycStatus", DistributorApplication.KYC_VERIFIED)
             put("distributorId", distributorId)
             put("distributorPassword", distributorPassword)
+            put("isActive", true)
             put("rejectionReasons", JSONObject.NULL)
             if (approvedDocStatuses.isNotEmpty()) {
                 put("documentStatus", encodeDocStatusesJson(approvedDocStatuses))
             }
             put("updatedAt", now)
         }
-        return patchApplicationNodes(application, payload)
+        val res = patchApplicationNodes(application, payload)
+        if (res is FetchResult.Success) {
+            // Ensure approved & provisioned distributor immediately exists and is active in /distributors/{id}
+            val safeDistId = distributorId.trim()
+                .takeIf { isSafeRtdbKey(it) }
+                ?: distributorId.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9_-]"), "")
+            if (safeDistId.isNotBlank()) {
+                val existingObj = (getJson("distributors/$safeDistId") as? FetchResult.Success)?.data
+                val existingRate = existingObj?.let { optNullableDouble(it, "commissionRate", "commission_rate") }
+                val existingWallet = existingObj?.let { optNullableDouble(it, "walletBalance", "wallet_balance") } ?: 0.0
+                val existingEarned = existingObj?.let { optNullableDouble(it, "totalEarned", "total_earned") } ?: 0.0
+                val existingCreated = existingObj?.let { parseRtdbTimestampMillis(it, "createdAt", "created_at") }
+                    ?.takeIf { it > 0L } ?: now
+                patchDistributorDetails(
+                    id = safeDistId,
+                    name = application.fullName.ifBlank { distributorId },
+                    phone = application.phone.filter { it.isDigit() }.takeLast(10),
+                    area = application.cityArea,
+                    username = distributorId,
+                    password = distributorPassword,
+                    commissionRate = existingRate,
+                    updatedAt = now
+                )
+                patchJson(
+                    "distributors/$safeDistId",
+                    JSONObject().apply {
+                        put("status", DistributorEntity.STATUS_ACTIVE)
+                        put("isActive", true)
+                        put("walletBalance", existingWallet)
+                        put("totalEarned", existingEarned)
+                        put("createdAt", existingCreated)
+                        put("updatedAt", now)
+                    }
+                )
+            }
+        }
+        return res
     }
 
     suspend fun patchDistributorDocumentRejection(
@@ -1969,11 +2115,23 @@ class FirebaseRtdbClient(
         val payload = JSONObject().apply {
             put("status", DistributorApplication.STATUS_REJECTED)
             put("kycStatus", DistributorApplication.KYC_REJECTED)
+            put("isActive", false)
+            put("distributorId", JSONObject.NULL)
+            put("distributorPassword", JSONObject.NULL)
             put("documentStatus", encodeDocStatusesJson(mergedDocStatuses))
             put("rejectionReasons", reasonsObj)
             put("updatedAt", now)
         }
-        return patchApplicationNodes(application, payload)
+        val res = patchApplicationNodes(application, payload)
+        if (application.distributorId.isNotBlank()) {
+            val sanitizedId = application.distributorId.trim()
+                .lowercase(Locale.US)
+                .replace(Regex("[^a-z0-9_-]"), "")
+            if (sanitizedId.isNotBlank()) deleteDistributor(sanitizedId)
+            val exactId = application.distributorId.trim()
+            if (isSafeRtdbKey(exactId) && exactId != sanitizedId) deleteDistributor(exactId)
+        }
+        return res
     }
 
     suspend fun patchDistributorDocumentApproval(

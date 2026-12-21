@@ -185,6 +185,9 @@ fun AdminDashboardScreen(
     onRejectApplicationDocument: (String, String, String) -> Unit = { _, _, _ -> },
     onApproveApplicationDocument: (String, String) -> Unit = { _, _ -> },
     onRetryApplications: () -> Unit = {},
+    onUpdateDistributorDetails: (DistributorEntity, String, String, String, String, String, Double?) -> String? = { dist, _, _, _, _, _, rate ->
+        onUpdateDistributorCommissionRate(dist, rate)
+    },
     modifier: Modifier = Modifier
 ) {
     var showLogoutDialog by remember { mutableStateOf(false) }
@@ -251,6 +254,7 @@ fun AdminDashboardScreen(
             onUpdateDefaultDistributorCommissionPercent = onUpdateDefaultDistributorCommissionPercent,
             onCreateDistributor = onCreateDistributor,
             onUpdateDistributorCommissionRate = onUpdateDistributorCommissionRate,
+            onUpdateDistributorDetails = onUpdateDistributorDetails,
             onToggleDistributorStatus = onToggleDistributorStatus,
             onDeleteDistributor = onDeleteDistributor,
             onMarkDistributorWithdrawalPaid = onMarkDistributorWithdrawalPaid,
@@ -1173,6 +1177,9 @@ private fun AdminCaptainsContent(
     onUpdateDefaultDistributorCommissionPercent: (Double) -> String?,
     onCreateDistributor: (String, String, String, String, String, Double?) -> String?,
     onUpdateDistributorCommissionRate: (DistributorEntity, Double?) -> String?,
+    onUpdateDistributorDetails: (DistributorEntity, String, String, String, String, String, Double?) -> String? = { dist, _, _, _, _, _, rate ->
+        onUpdateDistributorCommissionRate(dist, rate)
+    },
     onToggleDistributorStatus: (DistributorEntity) -> Unit,
     onDeleteDistributor: (DistributorEntity) -> Unit,
     onMarkDistributorWithdrawalPaid: (DistributorWithdrawalEntity) -> Unit,
@@ -1284,6 +1291,7 @@ private fun AdminCaptainsContent(
                         onUpdateDefaultCommissionPercent = onUpdateDefaultDistributorCommissionPercent,
                         onCreateDistributor = onCreateDistributor,
                         onUpdateDistributorCommissionRate = onUpdateDistributorCommissionRate,
+                        onUpdateDistributorDetails = onUpdateDistributorDetails,
                         onToggleDistributorStatus = onToggleDistributorStatus,
                         onDeleteDistributor = onDeleteDistributor,
                         onMarkWithdrawalPaid = onMarkDistributorWithdrawalPaid,

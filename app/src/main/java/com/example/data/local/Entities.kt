@@ -167,7 +167,7 @@ data class CaptainKycEntity(
 data class PlatformSettingsEntity(
     @PrimaryKey val id: Int = 1,
     val commissionPercent: Double = 10.0,
-    val defaultDistributorCommissionPercent: Double = 2.0,
+    val defaultDistributorCommissionPercent: Double = 5.0,
     val adminUpiId: String = "6294363152@slc",
     val merchantName: String = "Hepi Terabel",
     val updatedAt: Long = 1L
