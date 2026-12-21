@@ -13,6 +13,7 @@ import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseAuthWeakPasswordException
 import com.google.firebase.auth.UserProfileChangeRequest
+import java.util.Locale
 
 data class AuthenticatedEmailUser(
     val uid: String,
@@ -43,7 +44,7 @@ class FirebaseEmailAuthManager {
         rawPassword: String,
         onResult: (EmailAuthResult) -> Unit
     ) {
-        val email = rawEmail.trim()
+        val email = rawEmail.trim().lowercase(Locale.US)
         val password = rawPassword.trim()
 
         if (!Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
@@ -98,7 +99,7 @@ class FirebaseEmailAuthManager {
         onResult: (EmailAuthResult) -> Unit
     ) {
         val name = rawName.trim()
-        val email = rawEmail.trim()
+        val email = rawEmail.trim().lowercase(Locale.US)
         val password = rawPassword.trim()
 
         if (name.length < 2) {
@@ -168,7 +169,7 @@ class FirebaseEmailAuthManager {
         onResult: (EmailAuthResult) -> Unit
     ) {
         val name = rawName.trim()
-        val email = rawEmail.trim()
+        val email = rawEmail.trim().lowercase(Locale.US)
         val password = rawPassword.trim()
 
         if (name.length < 2) {
@@ -250,10 +251,14 @@ class FirebaseEmailAuthManager {
     }
 
     private fun mapAuthErrorResult(exception: Throwable?): EmailAuthResult.Error {
-        val code = when (exception) {
-            is FirebaseAuthException -> exception.errorCode.orEmpty()
-            is FirebaseTooManyRequestsException -> "ERROR_TOO_MANY_REQUESTS"
-            is FirebaseNetworkException -> "ERROR_NETWORK_REQUEST_FAILED"
+        val rawMsg = exception?.message.orEmpty().lowercase(Locale.US)
+        val code = when {
+            exception is FirebaseAuthException && !exception.errorCode.isNullOrBlank() -> exception.errorCode.orEmpty()
+            exception is FirebaseTooManyRequestsException -> "ERROR_TOO_MANY_REQUESTS"
+            exception is FirebaseNetworkException -> "ERROR_NETWORK_REQUEST_FAILED"
+            rawMsg.contains("incorrect, malformed or has expired") ||
+                rawMsg.contains("invalid_login_credentials") ||
+                rawMsg.contains("wrong password") -> "ERROR_INVALID_CREDENTIAL"
             else -> ""
         }
         return EmailAuthResult.Error(message = mapAuthError(exception), code = code)
