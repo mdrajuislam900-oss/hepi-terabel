@@ -808,6 +808,9 @@ class HepiTerabelViewModel(
 
     fun selectAdminCaptainsSubTab(subTab: AdminCaptainsSubTab) {
         _adminCaptainsSubTab.value = subTab
+        if (subTab == AdminCaptainsSubTab.DISTRIBUTORS) {
+            viewModelScope.launch { repository.syncWithCloud() }
+        }
     }
 
     // --- Automatic In-App Update Config (/app_config/latest_update, fallback /appConfig/latestVersion) ---
@@ -1082,6 +1085,7 @@ class HepiTerabelViewModel(
     fun openAdminDistributors() {
         _adminTab.value = AdminTab.CAPTAINS
         _adminCaptainsSubTab.value = AdminCaptainsSubTab.DISTRIBUTORS
+        viewModelScope.launch { repository.syncWithCloud() }
     }
 
     // --- Distributor Hidden Entry & Auth ---

@@ -215,7 +215,18 @@ data class DistributorEntity(
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     val isActive: Boolean
-        get() = status.equals(STATUS_ACTIVE, ignoreCase = true)
+        get() {
+            val normalized = status.trim().lowercase()
+            return normalized == STATUS_ACTIVE ||
+                normalized == "approved" ||
+                normalized == "enabled" ||
+                normalized == "verified" ||
+                normalized == "live" ||
+                normalized == "true" ||
+                normalized == "1" ||
+                normalized == "yes" ||
+                normalized == "on"
+        }
 
     fun effectiveCommissionRate(globalDefault: Double): Double =
         (commissionRate ?: globalDefault).coerceIn(0.0, 50.0)

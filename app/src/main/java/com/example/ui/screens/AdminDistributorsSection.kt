@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -121,12 +122,13 @@ fun AdminDistributorsListContent(
     var rejectTarget by remember { mutableStateOf<DistributorWithdrawalEntity?>(null) }
 
     val activeCount = distributors.count { it.isActive }
+    val inactiveCount = distributors.count { !it.isActive }
     val pendingWdCount = distributorWithdrawals.count {
         it.status.equals(DistributorWithdrawalEntity.STATUS_PENDING, ignoreCase = true)
     }
-    val teamByDistId = remember(allUsers) {
+    val teamByKey = remember(allUsers) {
         allUsers.filter { it.distributorId.isNotBlank() }
-            .groupBy { it.distributorId.lowercase() }
+            .groupBy { it.distributorId.trim().lowercase() }
     }
 
     Column(
@@ -186,24 +188,43 @@ fun AdminDistributorsListContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(shape = RoundedCornerShape(50), color = BrandBlack) {
-                    Text(
-                        text = "${distributors.size} Total",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = BrandYellow,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(shape = RoundedCornerShape(50), color = BrandBlack) {
+                        Text(
+                            text = "${distributors.size} Total",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandYellow,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                    Surface(shape = RoundedCornerShape(50), color = StatusGreenSoft) {
+                        Text(
+                            text = "$activeCount Active",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = StatusGreen,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                    Surface(shape = RoundedCornerShape(50), color = StatusRedSoft) {
+                        Text(
+                            text = "$inactiveCount Inactive",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = StatusRed,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
                 }
-                Surface(shape = RoundedCornerShape(50), color = StatusGreenSoft) {
-                    Text(
-                        text = "$activeCount Active",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = StatusGreen,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.weight(1f))
                 Button(
                     onClick = { showCreateDialog = true },
                     shape = RoundedCornerShape(14.dp),
@@ -277,7 +298,10 @@ fun AdminDistributorsListContent(
                     contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
                     items(distributors, key = { it.id }) { dist ->
-                        val teamMembers = teamByDistId[dist.id.lowercase()].orEmpty()
+                        val teamMembers = buildSet {
+                            addAll(teamByKey[dist.id.trim().lowercase()].orEmpty())
+                            addAll(teamByKey[dist.username.trim().lowercase()].orEmpty())
+                        }
                         val onlineCount = teamMembers.count { it.isOnline }
                         DistributorAdminCard(
                             distributor = dist,
@@ -777,6 +801,10 @@ private fun DistributorAdminCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val displayName = distributor.name.trim()
+                    .ifBlank { distributor.username.trim() }
+                    .ifBlank { distributor.id }
+                val displayUsername = distributor.username.trim().ifBlank { distributor.id }
                 Box(
                     modifier = Modifier
                         .size(46.dp)
@@ -785,7 +813,7 @@ private fun DistributorAdminCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = distributor.name.take(1).uppercase(),
+                        text = displayName.take(1).uppercase(),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
                         color = if (distributor.isActive) BrandYellow else BrandMuted
@@ -794,7 +822,7 @@ private fun DistributorAdminCard(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = distributor.name,
+                        text = displayName,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = BrandBlack,
@@ -805,7 +833,7 @@ private fun DistributorAdminCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        MonoBadge(text = distributor.username)
+                        MonoBadge(text = displayUsername)
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = if (distributor.isActive) StatusGreenSoft else StatusRedSoft

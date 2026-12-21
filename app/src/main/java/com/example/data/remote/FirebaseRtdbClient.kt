@@ -61,7 +61,8 @@ data class RemoteSnapshot(
     val distributors: List<DistributorEntity> = emptyList(),
     val distributorEarnings: List<DistributorEarningEntity> = emptyList(),
     val distributorWithdrawals: List<DistributorWithdrawalEntity> = emptyList(),
-    val reports: List<ReportEntity> = emptyList()
+    val reports: List<ReportEntity> = emptyList(),
+    val distributorsLoaded: Boolean = true
 )
 
 sealed class FetchResult<out T> {
@@ -120,6 +121,9 @@ class FirebaseRtdbClient(
             val distributorsResult = getJson("distributors")
             val distributorsObj = (distributorsResult as? FetchResult.Success)?.data
 
+            val distStatusResult = getJson("distributor_status")
+            val distStatusObj = (distStatusResult as? FetchResult.Success)?.data
+
             val distWithdrawalsResult = getJson("distributorWithdrawals")
             val distWithdrawalsObj = (distWithdrawalsResult as? FetchResult.Success)?.data
 
@@ -132,9 +136,11 @@ class FirebaseRtdbClient(
             val rates = parseFareRates((faresResult as FetchResult.Success).data)
             val settings = parseSettings((settingsResult as FetchResult.Success).data)
             val withdrawals = parseWithdrawals((withdrawalsResult as FetchResult.Success).data)
-            val (distributors, distEarnings) = parseDistributorsAndEarnings(distributorsObj)
+            val (distributors, distEarnings) = parseDistributorsAndEarnings(distributorsObj, distStatusObj)
             val distWithdrawals = parseDistributorWithdrawals(distWithdrawalsObj)
             val reports = parseReports(reportsObj)
+            val distributorsLoaded =
+                distributorsResult is FetchResult.Success || distStatusResult is FetchResult.Success
 
             FetchResult.Success(
                 RemoteSnapshot(
@@ -147,7 +153,8 @@ class FirebaseRtdbClient(
                     distributors = distributors,
                     distributorEarnings = distEarnings,
                     distributorWithdrawals = distWithdrawals,
-                    reports = reports
+                    reports = reports,
+                    distributorsLoaded = distributorsLoaded
                 )
             )
         } catch (e: IOException) {
@@ -580,11 +587,22 @@ class FirebaseRtdbClient(
     suspend fun fetchDistributors(): FetchResult<List<DistributorEntity>> =
         withContext(Dispatchers.IO) {
             try {
-                when (val result = getJson("distributors")) {
-                    is FetchResult.Success -> FetchResult.Success(parseDistributorsAndEarnings(result.data).first)
-                    is FetchResult.PermissionDenied -> result
-                    is FetchResult.Failure -> result
+                val distributorsResult = getJson("distributors")
+                val statusResult = getJson("distributor_status")
+                if (distributorsResult !is FetchResult.Success && statusResult !is FetchResult.Success) {
+                    return@withContext when {
+                        distributorsResult is FetchResult.PermissionDenied && statusResult is FetchResult.PermissionDenied ->
+                            distributorsResult
+                        distributorsResult is FetchResult.Failure -> distributorsResult
+                        statusResult is FetchResult.Failure -> statusResult
+                        distributorsResult is FetchResult.PermissionDenied -> distributorsResult
+                        statusResult is FetchResult.PermissionDenied -> statusResult
+                        else -> FetchResult.Failure("Unable to load distributors")
+                    }
                 }
+                val distObj = (distributorsResult as? FetchResult.Success)?.data
+                val statusObj = (statusResult as? FetchResult.Success)?.data
+                FetchResult.Success(parseDistributorsAndEarnings(distObj, statusObj).first)
             } catch (e: IOException) {
                 FetchResult.Failure(e.message ?: "Network error")
             } catch (e: Exception) {
@@ -690,14 +708,21 @@ class FirebaseRtdbClient(
         id: String,
         status: String,
         updatedAt: Long
-    ): FetchResult<Unit> =
-        patchJson(
+    ): FetchResult<Unit> {
+        val normalized = status.trim().lowercase(Locale.US)
+        val isActive = normalized == DistributorEntity.STATUS_ACTIVE ||
+            normalized == "approved" ||
+            normalized == "enabled" ||
+            normalized == "true"
+        return patchJson(
             "distributors/$id",
             JSONObject().apply {
-                put("status", status.lowercase(Locale.US))
+                put("status", if (isActive) DistributorEntity.STATUS_ACTIVE else DistributorEntity.STATUS_INACTIVE)
+                put("isActive", isActive)
                 put("updatedAt", updatedAt)
             }
         )
+    }
 
     suspend fun deleteDistributor(id: String): FetchResult<Unit> =
         withContext(Dispatchers.IO) {
@@ -760,10 +785,19 @@ class FirebaseRtdbClient(
                     FetchResult.Failure("HTTP ${response.code}")
                 else -> {
                     val body = response.body?.string()?.trim().orEmpty()
-                    if (body.isEmpty() || body == "null") {
-                        FetchResult.Success(null)
-                    } else {
-                        FetchResult.Success(JSONObject(body))
+                    when {
+                        body.isEmpty() || body == "null" -> FetchResult.Success(null)
+                        body.startsWith("[") -> {
+                            val arr = org.json.JSONArray(body)
+                            val obj = JSONObject()
+                            for (i in 0 until arr.length()) {
+                                if (!arr.isNull(i)) {
+                                    obj.put(i.toString(), arr.get(i))
+                                }
+                            }
+                            FetchResult.Success(obj)
+                        }
+                        else -> FetchResult.Success(JSONObject(body))
                     }
                 }
             }
@@ -1330,61 +1364,383 @@ class FirebaseRtdbClient(
     }
 
     private fun parseDistributorsAndEarnings(
-        obj: JSONObject?
+        obj: JSONObject?,
+        statusObj: JSONObject? = null
     ): Pair<List<DistributorEntity>, List<DistributorEarningEntity>> {
-        if (obj == null) return emptyList<DistributorEntity>() to emptyList()
         val list = mutableListOf<DistributorEntity>()
         val earnings = mutableListOf<DistributorEarningEntity>()
-        val keys = obj.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            val item = obj.optJSONObject(key) ?: continue
-            val id = item.optString("id", key).trim().ifBlank { key }
-            val username = item.optString("username", id).trim().ifBlank { id }
-            val createdAt = item.optLong("createdAt", System.currentTimeMillis())
-            val customRate = if (item.has("commissionRate") && !item.isNull("commissionRate")) {
-                item.optDouble("commissionRate").takeIf { !it.isNaN() && it >= 0.0 }
-            } else {
-                null
-            }
-            list.add(
-                DistributorEntity(
-                    id = id,
-                    name = item.optString("name", username),
-                    phone = item.optString("phone", ""),
-                    area = item.optString("area", ""),
-                    username = username,
-                    password = item.optString("password", ""),
-                    status = item.optString("status", DistributorEntity.STATUS_ACTIVE).lowercase(Locale.US),
-                    commissionRate = customRate,
-                    walletBalance = item.optDouble("walletBalance", 0.0).takeIf { !it.isNaN() } ?: 0.0,
-                    totalEarned = item.optDouble("totalEarned", 0.0).takeIf { !it.isNaN() } ?: 0.0,
-                    createdAt = createdAt,
-                    updatedAt = item.optLong("updatedAt", createdAt)
-                )
-            )
-            item.optJSONObject("earnings")?.let { earningsObj ->
-                val eKeys = earningsObj.keys()
-                while (eKeys.hasNext()) {
-                    val rideKey = eKeys.next()
-                    val e = earningsObj.optJSONObject(rideKey) ?: continue
-                    val rideId = e.optString("rideId", rideKey).ifBlank { rideKey }
-                    earnings.add(
-                        DistributorEarningEntity(
-                            id = "${id}_$rideId",
-                            distributorId = id,
-                            rideId = rideId,
-                            captainName = e.optString("captainName", "Captain"),
-                            rideFare = e.optInt("rideFare", 0),
-                            commissionRate = e.optDouble("commissionRate", 0.0).takeIf { !it.isNaN() } ?: 0.0,
-                            commissionAmount = e.optDouble("commissionAmount", 0.0).takeIf { !it.isNaN() } ?: 0.0,
-                            timestamp = e.optLong("timestamp", createdAt)
-                        )
-                    )
+        val indexByKey = mutableMapOf<String, Int>()
+        val indexByAlias = mutableMapOf<String, Int>()
+
+        fun registerAliases(idx: Int, vararg aliases: String) {
+            aliases.forEach { raw ->
+                val clean = raw.trim().lowercase(Locale.US)
+                if (clean.isNotBlank() && clean != "null") {
+                    indexByAlias.putIfAbsent(clean, idx)
                 }
             }
         }
-        return list.sortedByDescending { it.createdAt } to earnings.sortedByDescending { it.timestamp }
+
+        if (obj != null) {
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val item = obj.optJSONObject(key) ?: continue
+                val parsedStatus = parseDistributorActiveStatus(item, defaultActive = true)
+                    ?: continue // Skip explicitly deleted/removed entries
+
+                val internalId = optFirstNonBlank(item, "id", "distributorId", "distributor_id")
+                val safeId = key.trim().ifBlank { internalId }
+                if (safeId.isBlank()) continue
+
+                val username = optFirstNonBlank(
+                    item,
+                    "username",
+                    "userName",
+                    "user_name",
+                    "loginId",
+                    "login_id",
+                    "distributorId",
+                    "distributor_id",
+                    "email"
+                ).ifBlank { internalId.ifBlank { safeId } }
+
+                val name = optFirstNonBlank(
+                    item,
+                    "name",
+                    "fullName",
+                    "full_name",
+                    "distributorName",
+                    "distributor_name"
+                ).ifBlank { username.ifBlank { safeId } }
+
+                val phone = optFirstNonBlank(
+                    item,
+                    "phone",
+                    "phoneNumber",
+                    "phone_number",
+                    "mobile",
+                    "mobileNumber",
+                    "contact"
+                )
+                val area = parseDistributorArea(item)
+                val password = optFirstNonBlank(
+                    item,
+                    "password",
+                    "distributorPassword",
+                    "distributor_password",
+                    "loginPassword",
+                    "pass"
+                )
+                val customRate = optNullableDouble(
+                    item,
+                    "commissionRate",
+                    "commission_rate",
+                    "customCommission",
+                    "custom_commission",
+                    "commissionPercent",
+                    "commission_percent",
+                    "commission"
+                )?.takeIf { it >= 0.0 }
+                val walletBalance = optNullableDouble(
+                    item,
+                    "walletBalance",
+                    "wallet_balance",
+                    "wallet",
+                    "balance"
+                ) ?: 0.0
+                val totalEarned = optNullableDouble(
+                    item,
+                    "totalEarned",
+                    "total_earned",
+                    "earned",
+                    "totalEarnings",
+                    "total_earnings"
+                ) ?: 0.0
+                val createdAt = parseRtdbTimestampMillis(
+                    item,
+                    "createdAt",
+                    "created_at",
+                    "submittedAt",
+                    "timestamp"
+                ).takeIf { it > 0L } ?: System.currentTimeMillis()
+                val updatedAt = parseRtdbTimestampMillis(
+                    item,
+                    "updatedAt",
+                    "updated_at"
+                ).takeIf { it > 0L } ?: createdAt
+
+                val entity = DistributorEntity(
+                    id = safeId,
+                    name = name,
+                    phone = phone,
+                    area = area,
+                    username = username,
+                    password = password,
+                    status = parsedStatus,
+                    commissionRate = customRate,
+                    walletBalance = walletBalance,
+                    totalEarned = totalEarned,
+                    createdAt = createdAt,
+                    updatedAt = updatedAt
+                )
+                val idx = list.size
+                list.add(entity)
+                indexByKey[safeId.lowercase(Locale.US)] = idx
+                registerAliases(idx, safeId, internalId, username)
+
+                item.optJSONObject("earnings")?.let { earningsObj ->
+                    val eKeys = earningsObj.keys()
+                    while (eKeys.hasNext()) {
+                        val rideKey = eKeys.next()
+                        val e = earningsObj.optJSONObject(rideKey) ?: continue
+                        val rideId = optFirstNonBlank(e, "rideId", "ride_id").ifBlank { rideKey }
+                        earnings.add(
+                            DistributorEarningEntity(
+                                id = "${safeId}_$rideId",
+                                distributorId = safeId,
+                                rideId = rideId,
+                                captainName = optFirstNonBlank(e, "captainName", "captain_name").ifBlank { "Captain" },
+                                rideFare = (optNullableDouble(e, "rideFare", "ride_fare", "fare") ?: 0.0).toInt(),
+                                commissionRate = optNullableDouble(e, "commissionRate", "commission_rate") ?: 0.0,
+                                commissionAmount = optNullableDouble(e, "commissionAmount", "commission_amount") ?: 0.0,
+                                timestamp = parseRtdbTimestampMillis(e, "timestamp", "createdAt", "created_at")
+                                    .takeIf { it > 0L } ?: createdAt
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // Merge web admin portal /distributor_status records so all distributors appear in the app
+        if (statusObj != null) {
+            val keys = statusObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val item = statusObj.optJSONObject(key) ?: continue
+                val explicitStatus = parseDistributorActiveStatus(item, defaultActive = true)
+                    ?: continue // Skip deleted/removed entries
+                val hasExplicitStatusField = hasDistributorStatusField(item)
+
+                val distIdField = optFirstNonBlank(item, "distributorId", "distributor_id", "id")
+                val usernameField = optFirstNonBlank(
+                    item,
+                    "username",
+                    "userName",
+                    "user_name",
+                    "loginId",
+                    "login_id",
+                    "distributorId",
+                    "distributor_id"
+                )
+                val emailField = optFirstNonBlank(item, "email", "emailAddress", "email_address")
+                val nameField = optFirstNonBlank(
+                    item,
+                    "name",
+                    "fullName",
+                    "full_name",
+                    "distributorName",
+                    "distributor_name"
+                )
+                val phoneField = optFirstNonBlank(
+                    item,
+                    "phone",
+                    "phoneNumber",
+                    "phone_number",
+                    "mobile",
+                    "mobileNumber",
+                    "contact"
+                )
+                val areaField = parseDistributorArea(item)
+                val passwordField = optFirstNonBlank(
+                    item,
+                    "password",
+                    "distributorPassword",
+                    "distributor_password",
+                    "loginPassword",
+                    "pass"
+                )
+                val customRate = optNullableDouble(
+                    item,
+                    "commissionRate",
+                    "commission_rate",
+                    "customCommission",
+                    "custom_commission",
+                    "commissionPercent",
+                    "commission_percent",
+                    "commission"
+                )?.takeIf { it >= 0.0 }
+                val walletBalance = optNullableDouble(
+                    item,
+                    "walletBalance",
+                    "wallet_balance",
+                    "wallet",
+                    "balance"
+                )
+                val totalEarned = optNullableDouble(
+                    item,
+                    "totalEarned",
+                    "total_earned",
+                    "earned",
+                    "totalEarnings",
+                    "total_earnings"
+                )
+                val createdAt = parseRtdbTimestampMillis(
+                    item,
+                    "createdAt",
+                    "created_at",
+                    "submittedAt",
+                    "timestamp"
+                )
+                val updatedAt = parseRtdbTimestampMillis(
+                    item,
+                    "updatedAt",
+                    "updated_at"
+                ).takeIf { it > 0L } ?: createdAt
+
+                val matchIndex = indexByKey[key.trim().lowercase(Locale.US)]
+                    ?: distIdField.takeIf { it.isNotBlank() }?.let { indexByAlias[it.lowercase(Locale.US)] }
+                    ?: usernameField.takeIf { it.isNotBlank() }?.let { indexByAlias[it.lowercase(Locale.US)] }
+                    ?: indexByAlias[key.trim().lowercase(Locale.US)]
+
+                if (matchIndex != null) {
+                    val existing = list[matchIndex]
+                    val preferStatusNode = hasExplicitStatusField && updatedAt > existing.updatedAt
+                    list[matchIndex] = existing.copy(
+                        name = if (existing.name.isBlank() || existing.name == existing.id) {
+                            nameField.ifBlank { existing.name }
+                        } else existing.name,
+                        phone = existing.phone.ifBlank { phoneField },
+                        area = existing.area.ifBlank { areaField },
+                        username = existing.username.ifBlank { usernameField.ifBlank { distIdField.ifBlank { existing.id } } },
+                        password = existing.password.ifBlank { passwordField },
+                        status = if (preferStatusNode) explicitStatus else existing.status,
+                        commissionRate = existing.commissionRate ?: customRate,
+                        walletBalance = if (existing.walletBalance == 0.0 && walletBalance != null) walletBalance else existing.walletBalance,
+                        totalEarned = if (existing.totalEarned == 0.0 && totalEarned != null) totalEarned else existing.totalEarned,
+                        createdAt = if (existing.createdAt > 0L) existing.createdAt else createdAt.takeIf { it > 0L } ?: existing.createdAt,
+                        updatedAt = maxOf(existing.updatedAt, updatedAt)
+                    )
+                    registerAliases(matchIndex, key, distIdField, usernameField)
+                } else {
+                    // Only promote standalone /distributor_status entries that actually represent a distributor account
+                    // (avoid showing unapproved pending/rejected applications with no distributor credentials)
+                    val rawStatusLower = optFirstNonBlank(item, "status", "accountStatus", "account_status")
+                        .lowercase(Locale.US)
+                    val hasCredentials = distIdField.isNotBlank() || usernameField.isNotBlank()
+                    val isPendingOrRejectedAppOnly = !hasCredentials &&
+                        (rawStatusLower == "pending" || rawStatusLower == "rejected" || rawStatusLower == "under_review" || rawStatusLower == "under review")
+                    if (isPendingOrRejectedAppOnly) continue
+                    val isDistributorStatusRecord = hasCredentials ||
+                        rawStatusLower in setOf("active", "approved", "enabled", "inactive", "disabled", "suspended", "blocked", "deactivated") ||
+                        item.has("isActive") || item.has("active") || item.has("enabled")
+                    if (!isDistributorStatusRecord) continue
+
+                    val candidateId = distIdField.takeIf { isSafeRtdbKey(it) }
+                        ?: key.trim().takeIf { isSafeRtdbKey(it) }
+                        ?: continue
+                    if (indexByKey.containsKey(candidateId.lowercase(Locale.US))) continue
+
+                    val resolvedUsername = usernameField.ifBlank {
+                        distIdField.ifBlank { emailField.ifBlank { candidateId } }
+                    }
+                    val resolvedName = nameField.ifBlank { resolvedUsername.ifBlank { candidateId } }
+                    val resolvedCreated = createdAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+                    val entity = DistributorEntity(
+                        id = candidateId,
+                        name = resolvedName,
+                        phone = phoneField,
+                        area = areaField,
+                        username = resolvedUsername,
+                        password = passwordField,
+                        status = explicitStatus,
+                        commissionRate = customRate,
+                        walletBalance = walletBalance ?: 0.0,
+                        totalEarned = totalEarned ?: 0.0,
+                        createdAt = resolvedCreated,
+                        updatedAt = updatedAt.takeIf { it > 0L } ?: resolvedCreated
+                    )
+                    val idx = list.size
+                    list.add(entity)
+                    indexByKey[candidateId.lowercase(Locale.US)] = idx
+                    registerAliases(idx, key, candidateId, distIdField, resolvedUsername)
+                }
+            }
+        }
+
+        return list.sortedByDescending { maxOf(it.createdAt, it.updatedAt) } to
+            earnings.sortedByDescending { it.timestamp }
+    }
+
+    private fun parseDistributorArea(obj: JSONObject): String {
+        val base = optFirstNonBlank(obj, "area", "cityArea", "city_area", "zone", "location", "city")
+        val district = optFirstNonBlank(obj, "district")
+        return buildString {
+            if (base.isNotBlank()) append(base)
+            if (district.isNotBlank() && !base.contains(district, ignoreCase = true)) {
+                if (isNotEmpty()) append(", ")
+                append(district)
+            }
+        }
+    }
+
+    private fun hasDistributorStatusField(obj: JSONObject): Boolean =
+        listOf("status", "accountStatus", "account_status", "isActive", "active", "enabled", "isEnabled", "isApproved", "approved")
+            .any { obj.has(it) && !obj.isNull(it) }
+
+    /**
+     * Parses active/inactive state across string and boolean representations.
+     * Returns null when the record is explicitly marked deleted/removed.
+     */
+    private fun parseDistributorActiveStatus(obj: JSONObject, defaultActive: Boolean = true): String? {
+        val rawStatus = optFirstNonBlank(obj, "status", "accountStatus", "account_status")
+            .lowercase(Locale.US)
+        if (rawStatus == "deleted" || rawStatus == "removed") return null
+        if (rawStatus.isNotBlank()) {
+            return when (rawStatus) {
+                "active", "approved", "enabled", "verified", "live", "true", "1", "yes", "on" ->
+                    DistributorEntity.STATUS_ACTIVE
+                "inactive", "disabled", "suspended", "blocked", "deactivated", "rejected",
+                "pending", "under_review", "under review", "false", "0", "no", "off", "revoked", "closed" ->
+                    DistributorEntity.STATUS_INACTIVE
+                else -> if (defaultActive) DistributorEntity.STATUS_ACTIVE else DistributorEntity.STATUS_INACTIVE
+            }
+        }
+        val boolKeys = listOf("isActive", "active", "enabled", "isEnabled", "isApproved", "approved")
+        for (k in boolKeys) {
+            if (!obj.has(k) || obj.isNull(k)) continue
+            when (val raw = obj.opt(k)) {
+                is Boolean -> return if (raw) DistributorEntity.STATUS_ACTIVE else DistributorEntity.STATUS_INACTIVE
+                is Number -> return if (raw.toInt() != 0) DistributorEntity.STATUS_ACTIVE else DistributorEntity.STATUS_INACTIVE
+                is String -> {
+                    val v = raw.trim().lowercase(Locale.US)
+                    if (v == "true" || v == "1" || v == "yes" || v == "active" || v == "enabled" || v == "approved") {
+                        return DistributorEntity.STATUS_ACTIVE
+                    }
+                    if (v == "false" || v == "0" || v == "no" || v == "inactive" || v == "disabled" || v == "blocked") {
+                        return DistributorEntity.STATUS_INACTIVE
+                    }
+                }
+            }
+        }
+        return if (defaultActive) DistributorEntity.STATUS_ACTIVE else DistributorEntity.STATUS_INACTIVE
+    }
+
+    private fun optNullableDouble(obj: JSONObject, vararg keys: String): Double? {
+        for (k in keys) {
+            if (!obj.has(k) || obj.isNull(k)) continue
+            val raw = obj.opt(k)
+            val parsed = when (raw) {
+                is Number -> raw.toDouble()
+                is String -> raw.trim().removeSuffix("%").trim().toDoubleOrNull()
+                else -> null
+            }
+            if (parsed != null && !parsed.isNaN() && !parsed.isInfinite()) {
+                return parsed
+            }
+        }
+        return null
     }
 
     private fun parseDistributorWithdrawals(obj: JSONObject?): List<DistributorWithdrawalEntity> {
@@ -1426,7 +1782,8 @@ class FirebaseRtdbClient(
         put("area", area)
         put("username", username)
         put("password", password)
-        put("status", status.lowercase(Locale.US))
+        put("status", if (isActive) DistributorEntity.STATUS_ACTIVE else DistributorEntity.STATUS_INACTIVE)
+        put("isActive", isActive)
         if (commissionRate != null) {
             put("commissionRate", commissionRate)
         } else {

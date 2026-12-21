@@ -516,19 +516,21 @@ class LocalRoomRideRepository(
                         dao.upsertDistributor(r)
                     }
                 }
-                localDistributors.values.forEach { l ->
-                    if (deletedDistributorIds.contains(l.id)) return@forEach
-                    val r = remoteDistributorMap[l.id]
-                    when {
-                        r == null && (nowSync - l.updatedAt) < 15_000L -> {
-                            rtdbClient.putDistributor(l)
-                        }
-                        r == null -> {
-                            // Deleted remotely on another device
-                            dao.deleteDistributorById(l.id)
-                        }
-                        l.updatedAt > r.updatedAt -> {
-                            rtdbClient.putDistributor(l)
+                if (remote.distributorsLoaded) {
+                    localDistributors.values.forEach { l ->
+                        if (deletedDistributorIds.contains(l.id)) return@forEach
+                        val r = remoteDistributorMap[l.id]
+                        when {
+                            r == null && (nowSync - l.updatedAt) < 15_000L -> {
+                                rtdbClient.putDistributor(l)
+                            }
+                            r == null -> {
+                                // Deleted remotely on another device
+                                dao.deleteDistributorById(l.id)
+                            }
+                            l.updatedAt > r.updatedAt -> {
+                                rtdbClient.putDistributor(l)
+                            }
                         }
                     }
                 }
