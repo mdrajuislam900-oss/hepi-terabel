@@ -1494,16 +1494,171 @@ class FirebaseRtdbClient(
     suspend fun patchDistributorApplicationCredentials(
         application: DistributorApplication,
         distributorId: String,
-        distributorPassword: String
+        distributorPassword: String,
+        approvedDocStatuses: Map<String, KycDocReview> = emptyMap()
     ): FetchResult<Unit> {
         val now = System.currentTimeMillis()
         val payload = JSONObject().apply {
+            put("status", DistributorApplication.STATUS_APPROVED)
             put("kycStatus", DistributorApplication.KYC_VERIFIED)
             put("distributorId", distributorId)
             put("distributorPassword", distributorPassword)
+            put("rejectionReasons", JSONObject.NULL)
+            if (approvedDocStatuses.isNotEmpty()) {
+                put("documentStatus", encodeDocStatusesJson(approvedDocStatuses))
+            }
             put("updatedAt", now)
         }
         return patchApplicationNodes(application, payload)
+    }
+
+    suspend fun patchDistributorDocumentRejection(
+        application: DistributorApplication,
+        docKey: String,
+        reason: String,
+        mergedDocStatuses: Map<String, KycDocReview>
+    ): FetchResult<Unit> {
+        val now = System.currentTimeMillis()
+        val reasonsObj = JSONObject().apply {
+            mergedDocStatuses.forEach { (k, review) ->
+                if (review.isRejected && review.reason.isNotBlank()) {
+                    put(k, review.reason)
+                }
+            }
+            put(docKey, reason)
+        }
+        val payload = JSONObject().apply {
+            put("status", DistributorApplication.STATUS_REJECTED)
+            put("kycStatus", DistributorApplication.KYC_REJECTED)
+            put("documentStatus", encodeDocStatusesJson(mergedDocStatuses))
+            put("rejectionReasons", reasonsObj)
+            put("updatedAt", now)
+        }
+        return patchApplicationNodes(application, payload)
+    }
+
+    suspend fun patchDistributorDocumentApproval(
+        application: DistributorApplication,
+        docKey: String
+    ): FetchResult<Unit> {
+        val now = System.currentTimeMillis()
+        val docStatusEntry = JSONObject().apply {
+            put("status", KycDocReview.STATUS_APPROVED)
+            put("reason", "")
+            put("updatedAt", now)
+        }
+        val res = patchApplicationNodes(
+            application,
+            JSONObject().apply {
+                put("updatedAt", now)
+            }
+        )
+        // Patch the nested documentStatus/{docKey} and clear rejectionReasons/{docKey}
+        patchNestedOnTargets(
+            application = application,
+            suffixPath = "documentStatus/$docKey",
+            payload = docStatusEntry
+        )
+        patchNestedOnTargets(
+            application = application,
+            suffixPath = "rejectionReasons/$docKey",
+            payload = null
+        )
+        return res
+    }
+
+    suspend fun patchDistributorDocumentReupload(
+        application: DistributorApplication,
+        docKey: String,
+        newDataUrl: String,
+        nextAppStatus: String
+    ): FetchResult<Unit> {
+        val now = System.currentTimeMillis()
+        val urlField = DistributorApplicationDocuments.rtdbUrlField(docKey)
+        val statusRes = patchApplicationNodes(
+            application,
+            JSONObject().apply {
+                put("status", nextAppStatus)
+                put("kycStatus", DistributorApplication.KYC_SUBMITTED)
+                put("updatedAt", now)
+            }
+        )
+        if (statusRes !is FetchResult.Success) return statusRes
+
+        // Update only the re-uploaded document URL and reset only its status/reason
+        val docUpdateRes = patchNestedOnTargets(
+            application = application,
+            suffixPath = "documents/$urlField",
+            rawJson = JSONObject.quote(newDataUrl)
+        )
+        patchNestedOnTargets(
+            application = application,
+            suffixPath = "documentStatus/$docKey",
+            payload = JSONObject().apply {
+                put("status", KycDocReview.STATUS_PENDING)
+                put("reason", "")
+                put("reuploadedAt", now)
+            }
+        )
+        patchNestedOnTargets(
+            application = application,
+            suffixPath = "rejectionReasons/$docKey",
+            payload = null
+        )
+        return if (docUpdateRes is FetchResult.Success) FetchResult.Success(Unit) else statusRes
+    }
+
+    private fun encodeDocStatusesJson(docStatuses: Map<String, KycDocReview>): JSONObject =
+        JSONObject().apply {
+            docStatuses.forEach { (key, review) ->
+                put(
+                    key,
+                    JSONObject().apply {
+                        put("status", review.status)
+                        put("reason", review.reason)
+                    }
+                )
+            }
+        }
+
+    private suspend fun patchNestedOnTargets(
+        application: DistributorApplication,
+        suffixPath: String,
+        payload: JSONObject? = null,
+        rawJson: String? = null
+    ): FetchResult<Unit> {
+        val targets = buildApplicationTargets(application)
+        var anySuccess = false
+        var lastError: FetchResult<Unit> = FetchResult.Failure("No valid RTDB path for application")
+        for (base in targets) {
+            val fullPath = "$base/$suffixPath"
+            val res = when {
+                rawJson != null -> putRawValue(fullPath, rawJson)
+                payload != null -> putJson(fullPath, payload)
+                else -> putRawValue(fullPath, "null")
+            }
+            when (res) {
+                is FetchResult.Success -> anySuccess = true
+                is FetchResult.PermissionDenied -> lastError = res
+                is FetchResult.Failure -> lastError = res
+            }
+        }
+        return if (anySuccess) FetchResult.Success(Unit) else lastError
+    }
+
+    private fun buildApplicationTargets(application: DistributorApplication): Set<String> {
+        val targets = linkedSetOf<String>()
+        if (application.existsInApplicationsNode && isSafeRtdbKey(application.id)) {
+            targets.add("distributor_applications/${application.id}")
+        }
+        val statusKey = application.statusNodeKey.ifBlank { application.referenceNumber.ifBlank { application.id } }
+        if (isSafeRtdbKey(statusKey) && (application.existsInStatusNode || application.referenceNumber.isNotBlank())) {
+            targets.add("distributor_status/$statusKey")
+        }
+        if (targets.isEmpty() && isSafeRtdbKey(application.id)) {
+            targets.add("distributor_applications/${application.id}")
+        }
+        return targets
     }
 
     private suspend fun patchApplicationNodes(
@@ -1592,6 +1747,11 @@ class FirebaseRtdbClient(
                         voterUrl = existing.documents.voterUrl.ifBlank { parsedStatus.documents.voterUrl },
                         educationUrl = existing.documents.educationUrl.ifBlank { parsedStatus.documents.educationUrl }
                     )
+                    val mergedDocStatuses = if (preferStatusNode && parsedStatus.docStatuses.isNotEmpty()) {
+                        existing.docStatuses + parsedStatus.docStatuses
+                    } else {
+                        parsedStatus.docStatuses + existing.docStatuses
+                    }
                     results[matchIndex] = existing.copy(
                         referenceNumber = existing.referenceNumber.ifBlank { parsedStatus.referenceNumber },
                         fullName = if (existing.fullName == "Unnamed Applicant") {
@@ -1610,6 +1770,7 @@ class FirebaseRtdbClient(
                         distributorId = existing.distributorId.ifBlank { parsedStatus.distributorId },
                         distributorPassword = existing.distributorPassword.ifBlank { parsedStatus.distributorPassword },
                         documents = mergedDocs,
+                        docStatuses = mergedDocStatuses,
                         createdAtMillis = if (existing.createdAtMillis > 0L) existing.createdAtMillis else parsedStatus.createdAtMillis,
                         updatedAtMillis = maxOf(existing.updatedAtMillis, parsedStatus.updatedAtMillis),
                         existsInStatusNode = true,
@@ -1677,6 +1838,7 @@ class FirebaseRtdbClient(
             voterUrl = optDocUrl(docsObj, obj, "voterUrl", "voter_url", "voter", "voterIdUrl", "voterId", "voterPhoto", "voterBase64"),
             educationUrl = optDocUrl(docsObj, obj, "educationUrl", "education_url", "education", "educationPhoto", "educationBase64")
         )
+        val docStatuses = parseDocStatuses(obj)
         val createdAtMs = parseRtdbTimestampMillis(obj, "createdAt", "created_at", "submittedAt", "timestamp")
         val updatedAtMs = parseRtdbTimestampMillis(obj, "updatedAt", "updated_at")
         return DistributorApplication(
@@ -1693,12 +1855,68 @@ class FirebaseRtdbClient(
             distributorId = distributorId,
             distributorPassword = distributorPassword,
             documents = documents,
+            docStatuses = docStatuses,
             createdAtMillis = createdAtMs,
             updatedAtMillis = updatedAtMs,
             existsInApplicationsNode = fromAppsNode,
             existsInStatusNode = fromStatusNode,
             statusNodeKey = if (fromStatusNode) key else referenceNumber
         )
+    }
+
+    private fun parseDocStatuses(obj: JSONObject): Map<String, KycDocReview> {
+        val map = mutableMapOf<String, KycDocReview>()
+        val statusObj = obj.optJSONObject("documentStatus")
+            ?: obj.optJSONObject("document_status")
+            ?: obj.optJSONObject("docStatuses")
+            ?: obj.optJSONObject("doc_status")
+        if (statusObj != null) {
+            val keys = statusObj.keys()
+            while (keys.hasNext()) {
+                val rawKey = keys.next()
+                val normalizedKey = normalizeDocKey(rawKey)
+                val nested = statusObj.optJSONObject(rawKey)
+                if (nested != null) {
+                    val status = KycDocReview.normalize(nested.optString("status"))
+                    val reason = nested.optString("reason", nested.optString("rejectionReason", "")).trim()
+                    map[normalizedKey] = KycDocReview(status = status, reason = reason)
+                } else {
+                    val rawVal = statusObj.optString(rawKey).trim()
+                    if (rawVal.isNotBlank() && !rawVal.equals("null", ignoreCase = true)) {
+                        map[normalizedKey] = KycDocReview(status = KycDocReview.normalize(rawVal), reason = "")
+                    }
+                }
+            }
+        }
+        val reasonsObj = obj.optJSONObject("rejectionReasons")
+            ?: obj.optJSONObject("documentRejectionReasons")
+            ?: obj.optJSONObject("rejectedDocuments")
+        if (reasonsObj != null) {
+            val keys = reasonsObj.keys()
+            while (keys.hasNext()) {
+                val rawKey = keys.next()
+                val normalizedKey = normalizeDocKey(rawKey)
+                val reason = reasonsObj.optString(rawKey).trim()
+                if (reason.isNotBlank() && !reason.equals("null", ignoreCase = true)) {
+                    map[normalizedKey] = KycDocReview(
+                        status = KycDocReview.STATUS_REJECTED,
+                        reason = reason
+                    )
+                }
+            }
+        }
+        return map
+    }
+
+    private fun normalizeDocKey(rawKey: String): String {
+        val lower = rawKey.trim().lowercase(Locale.US)
+        return when {
+            lower.contains("aadhaar") || lower.contains("aadhar") -> DistributorApplicationDocuments.DOC_KEY_AADHAAR
+            lower.contains("pan") -> DistributorApplicationDocuments.DOC_KEY_PAN
+            lower.contains("voter") -> DistributorApplicationDocuments.DOC_KEY_VOTER
+            lower.contains("edu") -> DistributorApplicationDocuments.DOC_KEY_EDUCATION
+            else -> lower
+        }
     }
 
     private fun optFirstNonBlank(obj: JSONObject, vararg keys: String): String {

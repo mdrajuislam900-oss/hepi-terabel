@@ -1,11 +1,15 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +37,7 @@ import androidx.compose.material.icons.rounded.BusinessCenter
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -83,7 +88,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.remote.DistributorApplication
+import com.example.data.remote.DistributorApplicationDocuments
 import com.example.data.remote.DistributorApplicationsState
+import com.example.data.remote.KycDocReview
 import com.example.ui.components.formatTimestamp
 import com.example.util.DecodedDocumentBytes
 import com.example.util.ImageBase64Util
@@ -120,6 +127,8 @@ fun AdminDistributorApplicationsContent(
         distributorPassword: String,
         onError: (String?) -> Unit
     ) -> Unit = { _, _, _, _ -> },
+    onRejectDocument: (applicationId: String, docKey: String, reason: String) -> Unit = { _, _, _ -> },
+    onApproveDocument: (applicationId: String, docKey: String) -> Unit = { _, _ -> },
     onRetry: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -374,6 +383,12 @@ fun AdminDistributorApplicationsContent(
                                 },
                                 onVerifyAndActivate = { distId, password, onError ->
                                     onVerifyAndActivate(app.id, distId, password, onError)
+                                },
+                                onRejectDocument = { docKey, reason ->
+                                    onRejectDocument(app.id, docKey, reason)
+                                },
+                                onApproveDocument = { docKey ->
+                                    onApproveDocument(app.id, docKey)
                                 }
                             )
                         }
@@ -393,10 +408,13 @@ private fun DistributorApplicationCard(
         distributorId: String,
         distributorPassword: String,
         onError: (String?) -> Unit
-    ) -> Unit
+    ) -> Unit,
+    onRejectDocument: (docKey: String, reason: String) -> Unit,
+    onApproveDocument: (docKey: String) -> Unit
 ) {
     val context = LocalContext.current
     var previewDocument by remember(application.id) { mutableStateOf<PreviewableKycDoc?>(null) }
+    var rejectDocTarget by remember(application.id) { mutableStateOf<Pair<String, String>?>(null) }
     val (statusBg, statusFg) = when (application.status) {
         DistributorApplication.STATUS_APPROVED -> StatusGreenSoft to StatusGreen
         DistributorApplication.STATUS_REJECTED -> StatusRedSoft to StatusRed
@@ -441,19 +459,43 @@ private fun DistributorApplicationCard(
                     )
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = application.fullName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = BrandBlack,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                copyTextToClipboard(context, "Name", application.fullName)
+                            }
+                            .padding(vertical = 2.dp, horizontal = 2.dp)
+                            .testTag("dist_app_copy_name_${application.id}")
+                    ) {
+                        Text(
+                            text = application.fullName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = BrandBlack,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy name",
+                            tint = BrandMuted,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
                     if (application.referenceNumber.isNotBlank()) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = BrandYellowSoft,
-                            modifier = Modifier.testTag("dist_app_ref_${application.id}")
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    copyTextToClipboard(context, "Reference Number", application.referenceNumber)
+                                }
+                                .testTag("dist_app_ref_${application.id}")
                         ) {
                             Text(
                                 text = "Ref: ${application.referenceNumber}",
@@ -486,7 +528,7 @@ private fun DistributorApplicationCard(
                 }
             }
 
-            // Phone + Direct Call button
+            // Copyable Phone + Direct Call button
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = SurfaceVariantLight,
@@ -495,23 +537,46 @@ private fun DistributorApplicationCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        .padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Phone,
-                        contentDescription = null,
-                        tint = BrandBlack,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = application.phone.ifBlank { "No phone provided" },
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = BrandBlack,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = application.phone.isNotBlank()) {
+                                copyTextToClipboard(context, "Mobile Number", application.phone)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 12.dp)
+                            .testTag("dist_app_copy_phone_${application.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Phone,
+                            contentDescription = null,
+                            tint = BrandBlack,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = application.phone.ifBlank { "No phone provided" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = BrandBlack,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (application.phone.isNotBlank()) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy mobile number",
+                                tint = BrandMuted,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
                     if (application.phone.isNotBlank()) {
                         Button(
                             onClick = {
@@ -549,19 +614,23 @@ private fun DistributorApplicationCard(
                 }
             }
 
-            // Details rows
+            // Copyable Details rows
             if (application.email.isNotBlank()) {
                 ApplicationInfoRow(
                     icon = Icons.Rounded.Email,
                     label = "Email",
-                    value = application.email
+                    value = application.email,
+                    onCopy = { copyTextToClipboard(context, "Email ID", application.email) },
+                    testTag = "dist_app_copy_email_${application.id}"
                 )
             }
             if (application.cityArea.isNotBlank()) {
                 ApplicationInfoRow(
                     icon = Icons.Rounded.LocationOn,
                     label = "City / District / Area",
-                    value = application.cityArea
+                    value = application.cityArea,
+                    onCopy = { copyTextToClipboard(context, "Address", application.cityArea) },
+                    testTag = "dist_app_copy_address_${application.id}"
                 )
             }
             if (application.experience.isNotBlank()) {
@@ -572,22 +641,9 @@ private fun DistributorApplicationCard(
                 )
             }
 
-            // KYC Documents section
+            // KYC Documents section with per-document View & Reject Doc
             if (application.documents.hasAnyDocument()) {
-                val docEntries = buildList {
-                    if (application.documents.aadhaarUrl.isNotBlank()) {
-                        add(Triple("View Aadhaar", application.documents.aadhaarUrl, "aadhaar"))
-                    }
-                    if (application.documents.panUrl.isNotBlank()) {
-                        add(Triple("View PAN", application.documents.panUrl, "pan"))
-                    }
-                    if (application.documents.voterUrl.isNotBlank()) {
-                        add(Triple("View Voter ID", application.documents.voterUrl, "voter"))
-                    }
-                    if (application.documents.educationUrl.isNotBlank()) {
-                        add(Triple("View Education", application.documents.educationUrl, "education"))
-                    }
-                }
+                val docKeys = application.documents.uploadedKeys()
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = BrandYellowSoft.copy(alpha = 0.65f),
@@ -610,64 +666,192 @@ private fun DistributorApplicationCard(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "KYC Documents (${docEntries.size} uploaded)",
+                                text = "KYC Documents (${docKeys.size} uploaded)",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = BrandBlack
                             )
                         }
 
-                        docEntries.chunked(2).forEach { pair ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        docKeys.forEach { docKey ->
+                            val docUrl = application.documents.urlForKey(docKey)
+                            val docTitle = DistributorApplicationDocuments.displayName(docKey)
+                            val viewLabel = DistributorApplicationDocuments.viewButtonLabel(docKey)
+                            val review = application.docReviewFor(docKey)
+                            val (pillBg, pillFg) = when {
+                                review.isRejected -> StatusRedSoft to StatusRed
+                                review.isApproved -> StatusGreenSoft to StatusGreen
+                                else -> SurfaceCard to StatusAmber
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = SurfaceCard,
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (review.isRejected) StatusRed else if (review.isApproved) StatusGreen.copy(alpha = 0.5f) else OutlineLight
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("dist_app_doc_row_${docKey}_${application.id}")
                             ) {
-                                pair.forEach { (label, url, key) ->
-                                    Button(
-                                        onClick = {
-                                            openOrPreviewKycDocument(
-                                                context = context,
-                                                label = label,
-                                                rawDocument = url,
-                                                onPreviewImage = { preview ->
-                                                    previewDocument = preview
-                                                }
-                                            )
-                                        },
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = BrandBlack,
-                                            contentColor = BrandYellow
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("dist_app_doc_${key}_${application.id}")
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Description,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(5.dp))
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Icon(
-                                            imageVector = Icons.Rounded.OpenInNew,
-                                            contentDescription = "Open document",
-                                            modifier = Modifier.size(13.dp)
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Description,
+                                                contentDescription = null,
+                                                tint = BrandBlack,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                            Text(
+                                                text = docTitle,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = BrandBlack,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = pillBg
+                                        ) {
+                                            Text(
+                                                text = review.status,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = pillFg,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
                                     }
-                                }
-                                if (pair.size == 1) {
-                                    Spacer(modifier = Modifier.weight(1f))
+
+                                    if (review.isRejected && review.reason.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = StatusRedSoft,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = "Reason: ${review.reason}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = StatusRed,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                openOrPreviewKycDocument(
+                                                    context = context,
+                                                    label = viewLabel,
+                                                    rawDocument = docUrl,
+                                                    onPreviewImage = { preview ->
+                                                        previewDocument = preview
+                                                    }
+                                                )
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = BrandBlack,
+                                                contentColor = BrandYellow
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("dist_app_doc_${docKey}_${application.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.OpenInNew,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text(
+                                                text = viewLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        if (review.isRejected) {
+                                            OutlinedButton(
+                                                onClick = { onApproveDocument(docKey) },
+                                                enabled = !isUpdating,
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.2.dp, StatusGreen),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(48.dp)
+                                                    .testTag("dist_app_doc_approve_${docKey}_${application.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = StatusGreen,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "Mark Valid",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = StatusGreen,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        } else {
+                                            Button(
+                                                onClick = { rejectDocTarget = docKey to docTitle },
+                                                enabled = !isUpdating,
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = StatusRedSoft,
+                                                    contentColor = StatusRed
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(48.dp)
+                                                    .testTag("dist_app_doc_reject_${docKey}_${application.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "Reject Doc",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -675,8 +859,39 @@ private fun DistributorApplicationCard(
                 }
             }
 
-            // Verify & Issue Login Credentials Section (when kycStatus === "Submitted")
-            if (application.kycStatus.equals(DistributorApplication.KYC_SUBMITTED, ignoreCase = true)) {
+            // Verify & Issue Login Credentials Section (only when Submitted and NO rejected docs)
+            if (application.hasRejectedDocuments()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = StatusRedSoft,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, StatusRed.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .testTag("dist_app_rejected_docs_banner_${application.id}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = "Rejected documents",
+                            tint = StatusRed,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Rejected document(s) pending re-upload by applicant. Credentials will be issued only after all documents are approved.",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = StatusRed,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            } else if (application.kycStatus.equals(DistributorApplication.KYC_SUBMITTED, ignoreCase = true) &&
+                application.status != DistributorApplication.STATUS_REJECTED
+            ) {
                 var issuedDistId by remember(application.id) { mutableStateOf(application.distributorId) }
                 var issuedPassword by remember(application.id) { mutableStateOf(application.distributorPassword) }
                 var passwordVisible by remember(application.id) { mutableStateOf(false) }
@@ -836,9 +1051,7 @@ private fun DistributorApplicationCard(
                         }
                     }
                 }
-            } else if (application.kycStatus.equals(DistributorApplication.KYC_VERIFIED, ignoreCase = true) &&
-                application.distributorId.isNotBlank()
-            ) {
+            } else if (application.canShowCredentialsIssuedBadge()) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = StatusGreenSoft,
@@ -1007,6 +1220,17 @@ private fun DistributorApplicationCard(
                 openDecodedDocumentExternally(context, doc.label, doc.decoded)
             },
             onDismiss = { previewDocument = null }
+        )
+    }
+
+    rejectDocTarget?.let { (docKey, docTitle) ->
+        RejectDocumentReasonDialog(
+            docTitle = docTitle,
+            onConfirmReject = { reason ->
+                rejectDocTarget = null
+                onRejectDocument(docKey, reason)
+            },
+            onDismiss = { rejectDocTarget = null }
         )
     }
 }
@@ -1244,24 +1468,210 @@ private fun KycDocumentPreviewDialog(
     }
 }
 
+private fun copyTextToClipboard(context: Context, label: String, value: String) {
+    val clean = value.trim()
+    if (clean.isBlank()) return
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    clipboard?.setPrimaryClip(ClipData.newPlainText(label, clean))
+    Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
+}
+
+@Composable
+private fun RejectDocumentReasonDialog(
+    docTitle: String,
+    onConfirmReject: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val quickReasons = listOf(
+        "Blurry image",
+        "Details mismatch",
+        "Expired/Unclear",
+        "Cropped/Incomplete"
+    )
+    var reasonInput by remember { mutableStateOf("") }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = SurfaceCard,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(2.dp, BrandBlack, RoundedCornerShape(22.dp))
+                .testTag("reject_doc_reason_dialog")
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(StatusRedSoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = null,
+                            tint = StatusRed,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Reject $docTitle",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = BrandBlack
+                        )
+                        Text(
+                            text = "Only this document will require re-upload.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandMuted
+                        )
+                    }
+                }
+
+                // Quick reason chips
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    quickReasons.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            pair.forEach { preset ->
+                                val selected = reasonInput.equals(preset, ignoreCase = true)
+                                Surface(
+                                    onClick = {
+                                        reasonInput = preset
+                                        validationError = null
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) BrandBlack else BrandYellowSoft,
+                                    border = BorderStroke(1.dp, if (selected) BrandYellow else OutlineLight),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = preset,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selected) BrandYellow else BrandBlack,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = reasonInput,
+                    onValueChange = {
+                        reasonInput = it
+                        validationError = null
+                    },
+                    label = { Text("Rejection reason") },
+                    placeholder = { Text("e.g., Blurry image") },
+                    singleLine = false,
+                    minLines = 2,
+                    maxLines = 3,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = StatusRed,
+                        unfocusedBorderColor = OutlineLight
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("reject_doc_reason_input")
+                )
+
+                validationError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StatusRed,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        Text("Cancel", fontWeight = FontWeight.Bold, color = BrandBlack)
+                    }
+                    Button(
+                        onClick = {
+                            val clean = reasonInput.trim()
+                            if (clean.isBlank()) {
+                                validationError = "Please select or enter a reason."
+                                return@Button
+                            }
+                            onConfirmReject(clean)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = StatusRed,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("reject_doc_confirm_button")
+                    ) {
+                        Text("Reject Doc", fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ApplicationInfoRow(
     icon: ImageVector,
     label: String,
-    value: String
+    value: String,
+    onCopy: (() -> Unit)? = null,
+    testTag: String? = null
 ) {
+    val baseModifier = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(10.dp))
+        .let { m -> if (onCopy != null) m.clickable(onClick = onCopy) else m }
+        .let { m -> if (testTag != null) m.testTag(testTag) else m }
+        .padding(horizontal = 4.dp, vertical = 6.dp)
+
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.Top,
+        modifier = baseModifier,
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
             tint = BrandMuted,
-            modifier = Modifier
-                .padding(top = 2.dp)
-                .size(16.dp)
+            modifier = Modifier.size(16.dp)
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -1273,6 +1683,14 @@ private fun ApplicationInfoRow(
                 text = value,
                 style = MaterialTheme.typography.bodyMedium,
                 color = BrandBlack
+            )
+        }
+        if (onCopy != null) {
+            Icon(
+                imageVector = Icons.Rounded.ContentCopy,
+                contentDescription = "Copy $label",
+                tint = BrandMuted,
+                modifier = Modifier.size(16.dp)
             )
         }
     }

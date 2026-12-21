@@ -182,6 +182,8 @@ fun AdminDashboardScreen(
     updatingApplicationIds: Set<String> = emptySet(),
     onUpdateApplicationStatus: (String, String) -> Unit = { _, _ -> },
     onVerifyAndActivateApplication: (String, String, String, (String?) -> Unit) -> Unit = { _, _, _, _ -> },
+    onRejectApplicationDocument: (String, String, String) -> Unit = { _, _, _ -> },
+    onApproveApplicationDocument: (String, String) -> Unit = { _, _ -> },
     onRetryApplications: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -279,6 +281,8 @@ fun AdminDashboardScreen(
             updatingApplicationIds = updatingApplicationIds,
             onUpdateStatus = onUpdateApplicationStatus,
             onVerifyAndActivate = onVerifyAndActivateApplication,
+            onRejectDocument = onRejectApplicationDocument,
+            onApproveDocument = onApproveApplicationDocument,
             onRetry = onRetryApplications,
             onBack = { onSelectAdminTab(AdminTab.OVERVIEW) },
             modifier = modifier

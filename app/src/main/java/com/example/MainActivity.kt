@@ -79,6 +79,7 @@ import com.example.ui.screens.AdminSecurityVerificationScreen
 import com.example.ui.screens.CaptainDashboardScreen
 import com.example.ui.screens.CaptainKycScreen
 import com.example.ui.screens.DistributorDashboardScreen
+import com.example.ui.screens.DistributorKycStatusScreen
 import com.example.ui.screens.DistributorLoginScreen
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.ProfileScreen
@@ -192,6 +193,9 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
     val isSavingUpdateConfig by viewModel.isSavingUpdateConfig.collectAsStateWithLifecycle()
     val distributorApplicationsState by viewModel.distributorApplicationsState.collectAsStateWithLifecycle()
     val updatingApplicationIds by viewModel.updatingApplicationIds.collectAsStateWithLifecycle()
+    val isDistributorKycStatusOpen by viewModel.isDistributorKycStatusOpen.collectAsStateWithLifecycle()
+    val distributorKycLookupState by viewModel.distributorKycLookupState.collectAsStateWithLifecycle()
+    val isReuploadingDistributorDocKey by viewModel.isReuploadingDistributorDocKey.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingCallIntent by remember { mutableStateOf<android.content.Intent?>(null) }
 
@@ -303,14 +307,27 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
             snackbarHost = { SnackbarHost(snackbarHostState) },
             contentWindowInsets = WindowInsets(0, 0, 0, 0)
         ) { innerPadding ->
-            DistributorLoginScreen(
-                draft = uiState.distributorLoginDraft,
-                onUsernameChange = viewModel::updateDistributorLoginUsername,
-                onPasswordChange = viewModel::updateDistributorLoginPassword,
-                onSignIn = viewModel::loginAsDistributor,
-                onBack = viewModel::dismissDistributorLogin,
-                modifier = Modifier.padding(innerPadding)
-            )
+            if (isDistributorKycStatusOpen) {
+                DistributorKycStatusScreen(
+                    lookupState = distributorKycLookupState,
+                    reuploadingDocKey = isReuploadingDistributorDocKey,
+                    onSearch = viewModel::lookupDistributorApplication,
+                    onReuploadDocument = viewModel::reuploadDistributorDocument,
+                    onMessage = viewModel::notifyMessage,
+                    onBack = viewModel::dismissDistributorKycStatus,
+                    modifier = Modifier.padding(innerPadding)
+                )
+            } else {
+                DistributorLoginScreen(
+                    draft = uiState.distributorLoginDraft,
+                    onUsernameChange = viewModel::updateDistributorLoginUsername,
+                    onPasswordChange = viewModel::updateDistributorLoginPassword,
+                    onSignIn = viewModel::loginAsDistributor,
+                    onCheckKycStatus = viewModel::openDistributorKycStatus,
+                    onBack = viewModel::dismissDistributorLogin,
+                    modifier = Modifier.padding(innerPadding)
+                )
+            }
         }
         return
     }
@@ -509,6 +526,8 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                     updatingApplicationIds = updatingApplicationIds,
                     onUpdateApplicationStatus = viewModel::updateDistributorApplicationStatus,
                     onVerifyAndActivateApplication = viewModel::verifyAndActivateDistributorApplication,
+                    onRejectApplicationDocument = viewModel::rejectDistributorApplicationDocument,
+                    onApproveApplicationDocument = viewModel::approveDistributorApplicationDocument,
                     onRetryApplications = { viewModel.startObservingDistributorApplications(forceRestart = true) }
                 )
             }

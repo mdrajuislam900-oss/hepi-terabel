@@ -41,6 +41,7 @@ import com.example.data.model.resolveLandmark
 import com.example.data.model.roundToTwoDecimals
 import com.example.data.remote.CloudSyncState
 import com.example.data.remote.DistributorApplication
+import com.example.data.remote.DistributorApplicationDocuments
 import com.example.data.remote.DistributorApplicationsRepository
 import com.example.data.remote.DistributorApplicationsState
 import com.example.data.remote.EmailAuthResult
@@ -126,6 +127,14 @@ enum class RideFilter(val label: String) {
     ALL("All"),
     COMPLETED("Completed"),
     CANCELLED("Cancelled")
+}
+
+sealed class DistributorKycLookupState {
+    data object Idle : DistributorKycLookupState()
+    data object Loading : DistributorKycLookupState()
+    data class Found(val application: DistributorApplication) : DistributorKycLookupState()
+    data class NotFound(val query: String) : DistributorKycLookupState()
+    data class Error(val message: String) : DistributorKycLookupState()
 }
 
 data class BookingDraft(
@@ -433,6 +442,14 @@ class HepiTerabelViewModel(
     val distributorApplicationsState: StateFlow<DistributorApplicationsState> = _distributorApplicationsState
     private val _updatingApplicationIds = MutableStateFlow<Set<String>>(emptySet())
     val updatingApplicationIds: StateFlow<Set<String>> = _updatingApplicationIds
+    private val _distributorKycLookupState = MutableStateFlow<DistributorKycLookupState>(
+        DistributorKycLookupState.Idle
+    )
+    val distributorKycLookupState: StateFlow<DistributorKycLookupState> = _distributorKycLookupState
+    private val _isReuploadingDistributorDocKey = MutableStateFlow<String?>(null)
+    val isReuploadingDistributorDocKey: StateFlow<String?> = _isReuploadingDistributorDocKey
+    private val _isDistributorKycStatusOpen = MutableStateFlow(false)
+    val isDistributorKycStatusOpen: StateFlow<Boolean> = _isDistributorKycStatusOpen
     private var distributorAppsJob: Job? = null
 
     init {
@@ -943,6 +960,116 @@ class HepiTerabelViewModel(
                     val message = err.localizedMessage ?: "Failed to verify & activate account"
                     onError(message)
                     emitMessage(message)
+                }
+        }
+    }
+
+    fun rejectDistributorApplicationDocument(
+        applicationId: String,
+        docKey: String,
+        reason: String
+    ) {
+        if (_updatingApplicationIds.value.contains(applicationId)) return
+        _updatingApplicationIds.value = _updatingApplicationIds.value + applicationId
+        viewModelScope.launch {
+            val result = distributorApplicationsRepo.rejectDocument(applicationId, docKey, reason)
+            _updatingApplicationIds.value = _updatingApplicationIds.value - applicationId
+            result
+                .onSuccess { updated ->
+                    startObservingDistributorApplications(forceRestart = true)
+                    val currentLookup = _distributorKycLookupState.value
+                    if (currentLookup is DistributorKycLookupState.Found && currentLookup.application.id == applicationId) {
+                        _distributorKycLookupState.value = DistributorKycLookupState.Found(updated)
+                    }
+                    emitMessage("${DistributorApplicationDocuments.displayName(docKey)} marked Rejected")
+                }
+                .onFailure { err ->
+                    emitMessage(err.localizedMessage ?: "Failed to reject document")
+                }
+        }
+    }
+
+    fun approveDistributorApplicationDocument(
+        applicationId: String,
+        docKey: String
+    ) {
+        if (_updatingApplicationIds.value.contains(applicationId)) return
+        _updatingApplicationIds.value = _updatingApplicationIds.value + applicationId
+        viewModelScope.launch {
+            val result = distributorApplicationsRepo.approveDocument(applicationId, docKey)
+            _updatingApplicationIds.value = _updatingApplicationIds.value - applicationId
+            result
+                .onSuccess { updated ->
+                    startObservingDistributorApplications(forceRestart = true)
+                    val currentLookup = _distributorKycLookupState.value
+                    if (currentLookup is DistributorKycLookupState.Found && currentLookup.application.id == applicationId) {
+                        _distributorKycLookupState.value = DistributorKycLookupState.Found(updated)
+                    }
+                    emitMessage("${DistributorApplicationDocuments.displayName(docKey)} marked Approved")
+                }
+                .onFailure { err ->
+                    emitMessage(err.localizedMessage ?: "Failed to approve document")
+                }
+        }
+    }
+
+    fun openDistributorKycStatus() {
+        _distributorKycLookupState.value = DistributorKycLookupState.Idle
+        _isDistributorKycStatusOpen.value = true
+    }
+
+    fun dismissDistributorKycStatus() {
+        _isDistributorKycStatusOpen.value = false
+    }
+
+    fun lookupDistributorApplication(query: String) {
+        val clean = query.trim()
+        if (clean.isBlank()) {
+            _distributorKycLookupState.value = DistributorKycLookupState.Error(
+                "Enter your Reference Number (e.g., HT-DIST-12345) or 10-digit Mobile Number."
+            )
+            return
+        }
+        _distributorKycLookupState.value = DistributorKycLookupState.Loading
+        viewModelScope.launch {
+            val result = distributorApplicationsRepo.findApplicationByReferenceOrPhone(clean)
+            result
+                .onSuccess { app ->
+                    _distributorKycLookupState.value = if (app != null) {
+                        DistributorKycLookupState.Found(app)
+                    } else {
+                        DistributorKycLookupState.NotFound(clean)
+                    }
+                }
+                .onFailure { err ->
+                    _distributorKycLookupState.value = DistributorKycLookupState.Error(
+                        err.localizedMessage ?: "Could not load application status."
+                    )
+                }
+        }
+    }
+
+    fun reuploadDistributorDocument(
+        applicationId: String,
+        docKey: String,
+        dataUrl: String
+    ) {
+        if (_isReuploadingDistributorDocKey.value != null) return
+        _isReuploadingDistributorDocKey.value = docKey
+        viewModelScope.launch {
+            val result = distributorApplicationsRepo.reuploadRejectedDocument(
+                applicationId = applicationId,
+                docKey = docKey,
+                newDataUrl = dataUrl
+            )
+            _isReuploadingDistributorDocKey.value = null
+            result
+                .onSuccess { updated ->
+                    _distributorKycLookupState.value = DistributorKycLookupState.Found(updated)
+                    emitMessage("${DistributorApplicationDocuments.displayName(docKey)} re-uploaded for Admin review")
+                }
+                .onFailure { err ->
+                    emitMessage(err.localizedMessage ?: "Could not re-upload document")
                 }
         }
     }
