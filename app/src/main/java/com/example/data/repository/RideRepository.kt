@@ -748,9 +748,9 @@ class LocalRoomRideRepository(
         val cleanUid = uid.trim()
         val cleanPhone = mobilePhone.filter { it.isDigit() }.takeLast(10)
 
-        // Block public signup/login from ever assigning Admin through this path
-        if (cleanEmail.equals(ADMIN_EMAIL, ignoreCase = true)) {
-            return Result.failure(IllegalStateException("Admin account must sign in through Login mode."))
+        // Block public signup from ever creating an Admin account
+        if (isCreateAccount && cleanEmail.equals(ADMIN_EMAIL, ignoreCase = true)) {
+            return Result.failure(IllegalStateException("Admin accounts cannot be registered via public signup. Use Login instead."))
         }
         val safeRequestedRole = if (role == UserRole.ADMIN) UserRole.RIDER else role
 
@@ -780,6 +780,18 @@ class LocalRoomRideRepository(
         }
 
         val existing = existingByAuth ?: existingByPhone
+        if (!isCreateAccount && existing != null && existing.userRole() == UserRole.ADMIN) {
+            val adminUser = existing.copy(
+                uid = cleanUid.ifBlank { existing.uid },
+                email = cleanEmail.ifBlank { existing.email },
+                isBlocked = false,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.upsertUser(adminUser)
+            saveActiveSessionPhone(adminUser.phone)
+            pushUserAsync(adminUser)
+            return Result.success(adminUser)
+        }
         val fallbackKey = cleanPhone.takeIf { it.length == 10 }
             ?: cleanUid.filter { it.isLetterOrDigit() }.take(24)
             ?: "usr${System.currentTimeMillis()}"
@@ -856,43 +868,107 @@ class LocalRoomRideRepository(
     }
 
     override suspend fun loginAsAdmin(adminId: String, password: String): UserEntity? {
-        if (adminId.trim() != ADMIN_ID || password != ADMIN_PASSWORD) {
+        val cleanId = adminId.trim()
+        val cleanPassword = password.trim()
+        if (cleanId.isBlank() || cleanPassword.isBlank()) {
             return null
         }
+        val remoteConfig = (rtdbClient.fetchAdminAuthConfig() as? FetchResult.Success)?.data
+        val remoteId = remoteConfig?.adminId?.trim().orEmpty()
+        val remoteEmail = remoteConfig?.adminEmail?.trim().orEmpty()
+        val remotePassword = remoteConfig?.adminPassword?.trim().orEmpty()
+
+        val matchesRemote = remoteConfig != null &&
+            remotePassword.isNotBlank() &&
+            cleanPassword == remotePassword &&
+            (cleanId == remoteId ||
+                (remoteEmail.isNotBlank() && cleanId.equals(remoteEmail, ignoreCase = true)))
+
+        val matchesDefault = cleanPassword == ADMIN_PASSWORD &&
+            (cleanId == ADMIN_ID || cleanId.equals(ADMIN_EMAIL, ignoreCase = true))
+
+        if (!matchesRemote && !matchesDefault) {
+            return null
+        }
+
+        // Sync existing default admin credentials to RTDB if not yet present so the web Admin Panel matches
+        if (remoteConfig == null && matchesDefault) {
+            syncScope.launch {
+                rtdbClient.putAdminAuthConfig(
+                    adminId = ADMIN_ID,
+                    adminPassword = ADMIN_PASSWORD,
+                    adminEmail = ADMIN_EMAIL
+                )
+            }
+        }
+
+        val resolvedPhone = remoteId.takeIf { matchesRemote && it.isNotBlank() } ?: ADMIN_ID
+        val resolvedEmail = remoteEmail.takeIf { matchesRemote && it.isNotBlank() } ?: ADMIN_EMAIL
+        val existing = dao.getUser(resolvedPhone)
+
         val adminUser = UserEntity(
-            phone = ADMIN_ID,
-            name = "Platform Admin",
+            phone = resolvedPhone,
+            name = existing?.name?.takeIf { it.isNotBlank() } ?: "Platform Admin",
             role = UserRole.ADMIN.name,
-            defaultPayment = PaymentMethod.UPI.name,
+            defaultPayment = existing?.defaultPayment ?: PaymentMethod.UPI.name,
             vehicleNumber = "",
             isBlocked = false,
-            email = ADMIN_EMAIL,
+            uid = existing?.uid.orEmpty(),
+            email = resolvedEmail,
             updatedAt = System.currentTimeMillis()
         )
         dao.upsertUser(adminUser)
-        saveActiveSessionPhone(ADMIN_ID)
+        saveActiveSessionPhone(resolvedPhone)
         pushUserAsync(adminUser)
         return adminUser
     }
 
     override suspend fun loginAsAdminByEmail(uid: String, email: String): UserEntity? {
         val cleanEmail = email.trim().lowercase(Locale.US)
-        if (!cleanEmail.equals(ADMIN_EMAIL, ignoreCase = true)) {
+        val cleanUid = uid.trim()
+        if (cleanEmail.isBlank() && cleanUid.isBlank()) {
             return null
         }
+
+        runCatching { syncWithCloud() }
+        val remoteConfig = (rtdbClient.fetchAdminAuthConfig() as? FetchResult.Success)?.data
+        val remoteAdminEmail = remoteConfig?.adminEmail?.trim().orEmpty()
+
+        val matchesHardcodedEmail = cleanEmail.equals(ADMIN_EMAIL, ignoreCase = true)
+        val matchesRemoteConfigEmail = remoteAdminEmail.isNotBlank() &&
+            cleanEmail.equals(remoteAdminEmail, ignoreCase = true)
+
+        val existingAdminUser = dao.getAllUsersList().firstOrNull { user ->
+            user.userRole() == UserRole.ADMIN &&
+                ((cleanUid.isNotBlank() && user.uid == cleanUid) ||
+                    (cleanEmail.isNotBlank() && user.email.equals(cleanEmail, ignoreCase = true)))
+        }
+
+        if (!matchesHardcodedEmail && !matchesRemoteConfigEmail && existingAdminUser == null) {
+            return null
+        }
+
+        val resolvedPhone = existingAdminUser?.phone?.takeIf { it.isNotBlank() }
+            ?: remoteConfig?.adminId?.trim()?.takeIf { it.isNotBlank() && matchesRemoteConfigEmail }
+            ?: ADMIN_ID
+        val resolvedName = existingAdminUser?.name?.takeIf { it.isNotBlank() } ?: "Platform Admin"
+        val resolvedEmail = cleanEmail.ifBlank {
+            remoteAdminEmail.ifBlank { ADMIN_EMAIL }
+        }
+
         val adminUser = UserEntity(
-            phone = ADMIN_ID,
-            name = "Platform Admin",
+            phone = resolvedPhone,
+            name = resolvedName,
             role = UserRole.ADMIN.name,
-            defaultPayment = PaymentMethod.UPI.name,
+            defaultPayment = existingAdminUser?.defaultPayment ?: PaymentMethod.UPI.name,
             vehicleNumber = "",
             isBlocked = false,
-            uid = uid.trim(),
-            email = ADMIN_EMAIL,
+            uid = cleanUid.ifBlank { existingAdminUser?.uid.orEmpty() },
+            email = resolvedEmail,
             updatedAt = System.currentTimeMillis()
         )
         dao.upsertUser(adminUser)
-        saveActiveSessionPhone(ADMIN_ID)
+        saveActiveSessionPhone(resolvedPhone)
         pushUserAsync(adminUser)
         return adminUser
     }

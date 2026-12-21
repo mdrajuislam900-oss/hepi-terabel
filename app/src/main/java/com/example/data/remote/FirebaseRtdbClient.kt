@@ -18,8 +18,10 @@ import com.example.data.model.DEFAULT_MERCHANT_NAME
 import com.example.data.model.DEFAULT_UPDATE_APK_URL
 import com.example.data.model.DEFAULT_UPDATE_RELEASE_NOTES
 import com.example.data.model.PaymentMethod
+import com.example.data.model.ADMIN_AUTH_RTDB_PATH
 import com.example.data.model.UPDATE_CONFIG_FALLBACK_RTDB_PATH
 import com.example.data.model.UPDATE_CONFIG_RTDB_PATH
+import com.example.data.model.UPDATE_FORCE_RTDB_PATH
 import com.example.data.model.UPDATE_VERSION_CODE_RTDB_PATH
 import com.example.data.model.RideChatMessage
 import com.example.data.model.RideStatus
@@ -364,17 +366,39 @@ class FirebaseRtdbClient(
                     is FetchResult.Failure -> if (lastFailure == null) lastFailure = codeResult
                 }
 
+                // Also read direct /app_config/force_update boolean
+                var directForceUpdate: Boolean? = null
+                when (val forceResult = getRawText(UPDATE_FORCE_RTDB_PATH)) {
+                    is FetchResult.Success -> {
+                        val rawForce = forceResult.data?.trim()?.removeSurrounding("\"")?.trim().orEmpty()
+                        if (rawForce.equals("true", ignoreCase = true)) {
+                            directForceUpdate = true
+                        } else if (rawForce.equals("false", ignoreCase = true)) {
+                            directForceUpdate = false
+                        }
+                    }
+                    is FetchResult.PermissionDenied -> Unit
+                    is FetchResult.Failure -> Unit
+                }
+
                 if (primaryConfig != null) {
                     val base = primaryConfig!!
-                    val effective = if (directVersionCode != null && directVersionCode > base.versionCode) {
-                        base.copy(
-                            versionCode = directVersionCode,
-                            versionName = if (base.versionName.isBlank()) directVersionCode.toString() else base.versionName,
-                            sourcePath = "$UPDATE_CONFIG_RTDB_PATH + $UPDATE_VERSION_CODE_RTDB_PATH"
-                        )
+                    val effectiveCode = if (directVersionCode != null && directVersionCode > base.versionCode) {
+                        directVersionCode
                     } else {
-                        base
+                        base.versionCode
                     }
+                    val effectiveForce = directForceUpdate ?: base.forceUpdate
+                    val effective = base.copy(
+                        versionCode = effectiveCode,
+                        versionName = if (base.versionName.isBlank()) effectiveCode.toString() else base.versionName,
+                        forceUpdate = effectiveForce,
+                        sourcePath = if (directVersionCode != null && directVersionCode > base.versionCode) {
+                            "$UPDATE_CONFIG_RTDB_PATH + $UPDATE_VERSION_CODE_RTDB_PATH"
+                        } else {
+                            UPDATE_CONFIG_RTDB_PATH
+                        }
+                    )
                     return@withContext FetchResult.Success(effective)
                 }
 
@@ -385,7 +409,7 @@ class FirebaseRtdbClient(
                             versionName = directVersionCode.toString(),
                             updateUrl = DEFAULT_UPDATE_APK_URL,
                             releaseNotes = DEFAULT_UPDATE_RELEASE_NOTES,
-                            forceUpdate = false,
+                            forceUpdate = directForceUpdate ?: false,
                             sourcePath = UPDATE_VERSION_CODE_RTDB_PATH
                         )
                     )
@@ -399,7 +423,9 @@ class FirebaseRtdbClient(
                             return@withContext lastFailure ?: FetchResult.Success(null)
                         }
                         val parsed = parseFallbackUpdateConfig(raw)
-                        return@withContext FetchResult.Success(parsed)
+                        return@withContext FetchResult.Success(
+                            if (directForceUpdate != null) parsed.copy(forceUpdate = directForceUpdate) else parsed
+                        )
                     }
                     is FetchResult.PermissionDenied -> {
                         return@withContext lastFailure ?: fallback
@@ -490,10 +516,66 @@ class FirebaseRtdbClient(
             }
         )
         if (objectResult !is FetchResult.Success) return objectResult
-        // Mirror integer directly to /app_config/latest_version_code for easy RTDB reads & edits
+        // Mirror integer directly to /app_config/latest_version_code and boolean to /app_config/force_update
         putRawValue(UPDATE_VERSION_CODE_RTDB_PATH, config.versionCode.toString())
+        putRawValue(UPDATE_FORCE_RTDB_PATH, config.forceUpdate.toString())
         return objectResult
     }
+
+    data class AdminAuthConfig(
+        val adminId: String,
+        val adminPassword: String,
+        val adminEmail: String,
+        val updatedAt: Long
+    )
+
+    suspend fun fetchAdminAuthConfig(): FetchResult<AdminAuthConfig?> =
+        withContext(Dispatchers.IO) {
+            try {
+                when (val result = getJson(ADMIN_AUTH_RTDB_PATH)) {
+                    is FetchResult.Success -> {
+                        val obj = result.data ?: return@withContext FetchResult.Success(null)
+                        val adminId = obj.optString("adminId", "").trim()
+                        val adminPassword = obj.optString("adminPassword", "")
+                        val adminEmail = obj.optString("adminEmail", "").trim()
+                        val updatedAt = obj.optLong("updatedAt", 0L)
+                        if (adminId.isBlank() || adminPassword.isBlank()) {
+                            FetchResult.Success(null)
+                        } else {
+                            FetchResult.Success(
+                                AdminAuthConfig(
+                                    adminId = adminId,
+                                    adminPassword = adminPassword,
+                                    adminEmail = adminEmail,
+                                    updatedAt = updatedAt
+                                )
+                            )
+                        }
+                    }
+                    is FetchResult.PermissionDenied -> result
+                    is FetchResult.Failure -> result
+                }
+            } catch (e: IOException) {
+                FetchResult.Failure(e.message ?: "Network error")
+            } catch (e: Exception) {
+                FetchResult.Failure(e.message ?: "Parse error")
+            }
+        }
+
+    suspend fun putAdminAuthConfig(
+        adminId: String,
+        adminPassword: String,
+        adminEmail: String
+    ): FetchResult<Unit> =
+        putJson(
+            ADMIN_AUTH_RTDB_PATH,
+            JSONObject().apply {
+                put("adminId", adminId.trim())
+                put("adminPassword", adminPassword.trim())
+                put("adminEmail", adminEmail.trim())
+                put("updatedAt", System.currentTimeMillis())
+            }
+        )
 
     suspend fun fetchDistributors(): FetchResult<List<DistributorEntity>> =
         withContext(Dispatchers.IO) {
@@ -747,7 +829,7 @@ class FirebaseRtdbClient(
             val key = keys.next()
             val item = obj.optJSONObject(key) ?: continue
             val phone = item.optString("phone", key).ifBlank { key }
-            val rawRole = item.optString("role", "rider").uppercase(Locale.US)
+            val rawRole = item.optString("role", "rider").trim().uppercase(Locale.US)
             val normalizedRole = runCatching { UserRole.valueOf(rawRole).name }.getOrDefault(UserRole.RIDER.name)
 
             val isBlocked = when {

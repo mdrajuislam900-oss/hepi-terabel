@@ -5,7 +5,9 @@ const val DEFAULT_UPDATE_APK_URL =
 
 const val UPDATE_CONFIG_RTDB_PATH = "app_config/latest_update"
 const val UPDATE_VERSION_CODE_RTDB_PATH = "app_config/latest_version_code"
+const val UPDATE_FORCE_RTDB_PATH = "app_config/force_update"
 const val UPDATE_CONFIG_FALLBACK_RTDB_PATH = "appConfig/latestVersion"
+const val ADMIN_AUTH_RTDB_PATH = "app_config/admin_auth"
 
 const val DEFAULT_UPDATE_RELEASE_NOTES =
     "New features, speed improvements, and bug fixes."

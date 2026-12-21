@@ -22,7 +22,7 @@ data class AuthenticatedEmailUser(
 
 sealed class EmailAuthResult {
     data class Success(val user: AuthenticatedEmailUser) : EmailAuthResult()
-    data class Error(val message: String) : EmailAuthResult()
+    data class Error(val message: String, val code: String = "") : EmailAuthResult()
 }
 
 /**
@@ -44,7 +44,7 @@ class FirebaseEmailAuthManager {
         onResult: (EmailAuthResult) -> Unit
     ) {
         val email = rawEmail.trim()
-        val password = rawPassword
+        val password = rawPassword.trim()
 
         if (!Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
             onResult(EmailAuthResult.Error("Please enter a valid email address."))
@@ -85,7 +85,7 @@ class FirebaseEmailAuthManager {
                         onResult(EmailAuthResult.Error("Signed in, but user details could not be loaded."))
                     }
                 } else {
-                    onResult(EmailAuthResult.Error(mapAuthError(task.exception)))
+                    onResult(mapAuthErrorResult(task.exception))
                 }
             }
     }
@@ -99,7 +99,7 @@ class FirebaseEmailAuthManager {
     ) {
         val name = rawName.trim()
         val email = rawEmail.trim()
-        val password = rawPassword
+        val password = rawPassword.trim()
 
         if (name.length < 2) {
             onResult(EmailAuthResult.Error("Please enter your full name."))
@@ -150,7 +150,7 @@ class FirebaseEmailAuthManager {
                         onResult(EmailAuthResult.Error("Account created, but user details could not be loaded."))
                     }
                 } else {
-                    onResult(EmailAuthResult.Error(mapAuthError(task.exception)))
+                    onResult(mapAuthErrorResult(task.exception))
                 }
             }
     }
@@ -169,7 +169,7 @@ class FirebaseEmailAuthManager {
     ) {
         val name = rawName.trim()
         val email = rawEmail.trim()
-        val password = rawPassword
+        val password = rawPassword.trim()
 
         if (name.length < 2) {
             onResult(EmailAuthResult.Error("Please enter the captain's full name."))
@@ -225,13 +225,16 @@ class FirebaseEmailAuthManager {
                         onResult(EmailAuthResult.Error("Captain login created, but user details could not be loaded."))
                     }
                 } else {
-                    val errorMsg = when (task.exception) {
+                    val errorResult = when (task.exception) {
                         is FirebaseAuthUserCollisionException ->
-                            "An account with this email already exists. Please use a different email address."
-                        else -> mapAuthError(task.exception)
+                            EmailAuthResult.Error(
+                                message = "An account with this email already exists. Please use a different email address.",
+                                code = "ERROR_EMAIL_ALREADY_IN_USE"
+                            )
+                        else -> mapAuthErrorResult(task.exception)
                     }
                     runCatching { secondaryAuth.signOut() }
-                    onResult(EmailAuthResult.Error(errorMsg))
+                    onResult(errorResult)
                 }
             }
     }
@@ -244,6 +247,16 @@ class FirebaseEmailAuthManager {
 
     companion object {
         private const val PROVISIONER_APP_NAME = "hepi_captain_provisioner"
+    }
+
+    private fun mapAuthErrorResult(exception: Throwable?): EmailAuthResult.Error {
+        val code = when (exception) {
+            is FirebaseAuthException -> exception.errorCode.orEmpty()
+            is FirebaseTooManyRequestsException -> "ERROR_TOO_MANY_REQUESTS"
+            is FirebaseNetworkException -> "ERROR_NETWORK_REQUEST_FAILED"
+            else -> ""
+        }
+        return EmailAuthResult.Error(message = mapAuthError(exception), code = code)
     }
 
     private fun mapAuthError(exception: Throwable?): String {

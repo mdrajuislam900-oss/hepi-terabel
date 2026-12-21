@@ -242,9 +242,10 @@ fun LoginScreen(
                         onSelect = onSelectAuthMode
                     )
 
-                    // Role Selector (Rider / Captain)
+                    // Role Selector (Rider / Captain / Admin on Login; Rider / Captain on Create Account)
                     RoleSelectorRow(
                         selectedRole = draft.role,
+                        showAdminOption = !draft.isCreateAccount,
                         onRoleSelect = onRoleSelect
                     )
 
@@ -307,19 +308,24 @@ fun LoginScreen(
                         }
                     }
 
-                    // Email Field
+                    // Email (or Admin ID when Admin role is selected) Field
+                    val isAdminLogin = !draft.isCreateAccount && draft.role == UserRole.ADMIN
                     OutlinedTextField(
                         value = draft.email,
                         onValueChange = onEmailChange,
                         enabled = !draft.isLoading,
-                        label = { Text("Email") },
-                        placeholder = { Text("you@example.com") },
+                        label = {
+                            Text(if (isAdminLogin) "Admin Email or ID" else "Email")
+                        },
+                        placeholder = {
+                            Text(if (isAdminLogin) "admin@example.com or Admin ID" else "you@example.com")
+                        },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Rounded.Email,
-                                contentDescription = "Email icon",
+                                imageVector = if (isAdminLogin) Icons.Rounded.Badge else Icons.Rounded.Email,
+                                contentDescription = if (isAdminLogin) "Admin email or ID icon" else "Email icon",
                                 tint = BrandBlack
                             )
                         },
@@ -387,7 +393,9 @@ fun LoginScreen(
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = StatusRed.copy(alpha = 0.09f),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("login_error_banner")
                         ) {
                             Text(
                                 text = error,
@@ -399,19 +407,20 @@ fun LoginScreen(
                         }
                     }
 
+                    val isDarkSubmitButton = draft.isCreateAccount || draft.role == UserRole.ADMIN
                     Button(
                         onClick = onSubmitAuth,
                         enabled = !draft.isLoading,
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (draft.isCreateAccount) BrandBlack else BrandYellow,
-                            contentColor = if (draft.isCreateAccount) BrandYellow else BrandBlack,
-                            disabledContainerColor = if (draft.isCreateAccount) {
+                            containerColor = if (isDarkSubmitButton) BrandBlack else BrandYellow,
+                            contentColor = if (isDarkSubmitButton) BrandYellow else BrandBlack,
+                            disabledContainerColor = if (isDarkSubmitButton) {
                                 BrandBlack.copy(alpha = 0.55f)
                             } else {
                                 BrandYellow.copy(alpha = 0.6f)
                             },
-                            disabledContentColor = if (draft.isCreateAccount) {
+                            disabledContentColor = if (isDarkSubmitButton) {
                                 BrandYellow.copy(alpha = 0.8f)
                             } else {
                                 BrandBlack.copy(alpha = 0.7f)
@@ -424,32 +433,44 @@ fun LoginScreen(
                     ) {
                         if (draft.isLoading) {
                             CircularProgressIndicator(
-                                color = if (draft.isCreateAccount) BrandYellow else BrandBlack,
+                                color = if (isDarkSubmitButton) BrandYellow else BrandBlack,
                                 strokeWidth = 2.5.dp,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = stringResource(
-                                    if (draft.isCreateAccount) R.string.btn_creating_account
-                                    else R.string.btn_signing_in
-                                ),
+                                text = when {
+                                    draft.isCreateAccount -> stringResource(R.string.btn_creating_account)
+                                    draft.role == UserRole.ADMIN -> "Verifying Admin…"
+                                    else -> stringResource(R.string.btn_signing_in)
+                                },
                                 style = MaterialTheme.typography.labelLarge
                             )
                         } else {
+                            if (!draft.isCreateAccount && draft.role == UserRole.ADMIN) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AdminPanelSettings,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
                             Text(
-                                text = stringResource(
-                                    if (draft.isCreateAccount) R.string.btn_create_account
-                                    else R.string.btn_login
-                                ),
+                                text = when {
+                                    draft.isCreateAccount -> stringResource(R.string.btn_create_account)
+                                    draft.role == UserRole.ADMIN -> "Sign In as Admin"
+                                    else -> stringResource(R.string.btn_login)
+                                },
                                 style = MaterialTheme.typography.labelLarge
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            if (draft.isCreateAccount || draft.role != UserRole.ADMIN) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -552,6 +573,7 @@ private fun authTextFieldColors() = OutlinedTextFieldDefaults.colors(
 @Composable
 private fun RoleSelectorRow(
     selectedRole: UserRole,
+    showAdminOption: Boolean,
     onRoleSelect: (UserRole) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -562,7 +584,7 @@ private fun RoleSelectorRow(
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (showAdminOption) 8.dp else 12.dp)
         ) {
             RoleOptionCard(
                 title = stringResource(R.string.role_rider_title),
@@ -584,6 +606,19 @@ private fun RoleSelectorRow(
                     .weight(1f)
                     .testTag("role_captain_card")
             )
+            if (showAdminOption) {
+                RoleOptionCard(
+                    title = stringResource(R.string.role_admin_title),
+                    subtitle = stringResource(R.string.role_admin_subtitle),
+                    icon = Icons.Rounded.AdminPanelSettings,
+                    selected = selectedRole == UserRole.ADMIN,
+                    isDarkAccent = true,
+                    onClick = { onRoleSelect(UserRole.ADMIN) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("role_admin_card")
+                )
+            }
         }
     }
 }
@@ -814,14 +849,35 @@ private fun RoleOptionCard(
     icon: ImageVector,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isDarkAccent: Boolean = false
 ) {
-    val bg = if (selected) BrandYellow else SurfaceVariantLight
-    val borderColor = if (selected) BrandBlack else OutlineLight
-    val iconBg = if (selected) BrandBlack else Color.White
-    val iconTint = if (selected) BrandYellow else BrandBlack
-    val textColor = BrandBlack
-    val subColor = if (selected) BrandBlack.copy(alpha = 0.78f) else BrandMuted
+    val bg = when {
+        selected && isDarkAccent -> BrandBlack
+        selected -> BrandYellow
+        else -> SurfaceVariantLight
+    }
+    val borderColor = when {
+        selected && isDarkAccent -> BrandYellow
+        selected -> BrandBlack
+        else -> OutlineLight
+    }
+    val iconBg = when {
+        selected && isDarkAccent -> BrandYellow
+        selected -> BrandBlack
+        else -> Color.White
+    }
+    val iconTint = when {
+        selected && isDarkAccent -> BrandBlack
+        selected -> BrandYellow
+        else -> BrandBlack
+    }
+    val textColor = if (selected && isDarkAccent) BrandYellow else BrandBlack
+    val subColor = when {
+        selected && isDarkAccent -> Color.White.copy(alpha = 0.8f)
+        selected -> BrandBlack.copy(alpha = 0.78f)
+        else -> BrandMuted
+    }
 
     Surface(
         modifier = modifier
@@ -836,7 +892,7 @@ private fun RoleOptionCard(
         shape = RoundedCornerShape(16.dp)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -867,7 +923,8 @@ private fun RoleOptionCard(
                     text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
                     color = subColor,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

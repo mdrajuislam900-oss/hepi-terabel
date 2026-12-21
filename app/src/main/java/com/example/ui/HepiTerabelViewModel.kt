@@ -1414,6 +1414,7 @@ class HepiTerabelViewModel(
         _loginDraft.update {
             it.copy(
                 isCreateAccount = isCreateAccount,
+                role = if (isCreateAccount && it.role == UserRole.ADMIN) UserRole.RIDER else it.role,
                 errorMessage = null,
                 isLoading = false
             )
@@ -1490,9 +1491,13 @@ class HepiTerabelViewModel(
     }
 
     fun updateLoginRole(role: UserRole) {
-        val safeRole = if (role == UserRole.ADMIN) UserRole.RIDER else role
-        _loginDraft.update {
-            it.copy(
+        _loginDraft.update { current ->
+            val safeRole = if (current.isCreateAccount && role == UserRole.ADMIN) {
+                UserRole.RIDER
+            } else {
+                role
+            }
+            current.copy(
                 role = safeRole,
                 errorMessage = null
             )
@@ -1519,59 +1524,73 @@ class HepiTerabelViewModel(
         _loginDraft.update { it.copy(adminPassword = password, adminErrorMessage = null) }
     }
 
+    private fun isCredentialAuthError(code: String): Boolean =
+        code == "ERROR_WRONG_PASSWORD" ||
+            code == "ERROR_INVALID_CREDENTIAL" ||
+            code == "ERROR_USER_NOT_FOUND"
+
+    private fun completeAdminSignIn(admin: UserEntity, message: String) {
+        _isLoggedOut.value = false
+        _sessionPhone.value = admin.phone
+        _currentUser.value = admin
+        _loginDraft.value = LoginDraft()
+        _adminTab.value = AdminTab.OVERVIEW
+        emitMessage(message)
+    }
+
     fun loginAsAdmin(context: android.content.Context) {
         val draft = _loginDraft.value
         if (draft.isAdminLoading) return
         val cleanId = draft.adminId.trim()
-        if (cleanId.isBlank() || draft.adminPassword.isBlank()) {
+        val cleanPassword = draft.adminPassword.trim()
+        if (cleanId.isBlank() || cleanPassword.isBlank()) {
             _loginDraft.update { it.copy(adminErrorMessage = "Enter Admin ID/Email and Password") }
             return
         }
 
-        // Method 2: Firebase Auth Email/Password login for mdrajuislam900@gmail.com -> Step 2 Verification
+        // Email Admin login: try Firebase Auth first, then verify Admin role in RTDB/config
         if (cleanId.contains("@")) {
-            if (!cleanId.equals(ADMIN_EMAIL, ignoreCase = true)) {
-                _loginDraft.update {
-                    it.copy(adminErrorMessage = "This email is not authorized for Admin Panel access.")
-                }
-                return
-            }
             _loginDraft.update { it.copy(isAdminLoading = true, adminErrorMessage = null) }
             emailAuthManager.signIn(
                 context = context,
                 rawEmail = cleanId,
-                rawPassword = draft.adminPassword
+                rawPassword = cleanPassword
             ) { result ->
                 when (result) {
                     is EmailAuthResult.Success -> {
-                        if (!result.user.email.equals(ADMIN_EMAIL, ignoreCase = true)) {
-                            emailAuthManager.signOut()
-                            _loginDraft.update {
-                                it.copy(
-                                    isAdminLoading = false,
-                                    adminErrorMessage = "This email is not authorized for Admin Panel access."
-                                )
+                        viewModelScope.launch {
+                            val admin = repository.loginAsAdminByEmail(
+                                uid = result.user.uid,
+                                email = result.user.email
+                            )
+                            if (admin == null) {
+                                emailAuthManager.signOut()
+                                _loginDraft.update {
+                                    it.copy(
+                                        isAdminLoading = false,
+                                        adminErrorMessage = "Signed in to Firebase Auth, but this account does not have Admin permission."
+                                    )
+                                }
+                            } else {
+                                completeAdminSignIn(admin, "Signed in to Admin Panel")
                             }
-                        } else {
-                            _loginDraft.update {
-                                it.copy(
-                                    isAdminModalOpen = false,
-                                    isAdminLoading = false,
-                                    isAdminVerificationStep = true,
-                                    pendingAdminUid = result.user.uid,
-                                    pendingAdminEmail = result.user.email,
-                                    adminId = "",
-                                    adminPassword = "",
-                                    adminErrorMessage = null,
-                                    errorMessage = null
-                                )
-                            }
-                            emitMessage("Step 1 verified. Enter Admin ID and Password to continue.")
                         }
                     }
                     is EmailAuthResult.Error -> {
-                        _loginDraft.update {
-                            it.copy(isAdminLoading = false, adminErrorMessage = result.message)
+                        viewModelScope.launch {
+                            if (isCredentialAuthError(result.code)) {
+                                val rtdbAdmin = repository.loginAsAdmin(cleanId, cleanPassword)
+                                if (rtdbAdmin != null) {
+                                    completeAdminSignIn(rtdbAdmin, "Signed in to Admin Panel")
+                                    return@launch
+                                }
+                            }
+                            _loginDraft.update {
+                                it.copy(
+                                    isAdminLoading = false,
+                                    adminErrorMessage = "Firebase Auth sign-in failed: ${result.message}"
+                                )
+                            }
                         }
                     }
                 }
@@ -1579,21 +1598,19 @@ class HepiTerabelViewModel(
             return
         }
 
-        // Method 1: Existing Admin ID and password login
+        // Direct Admin ID and password login (RTDB /app_config/admin_auth + default fallback)
         _loginDraft.update { it.copy(isAdminLoading = true, adminErrorMessage = null) }
         viewModelScope.launch {
-            val admin = repository.loginAsAdmin(cleanId, draft.adminPassword)
+            val admin = repository.loginAsAdmin(cleanId, cleanPassword)
             if (admin == null) {
                 _loginDraft.update {
-                    it.copy(isAdminLoading = false, adminErrorMessage = "Invalid Admin ID or Password")
+                    it.copy(
+                        isAdminLoading = false,
+                        adminErrorMessage = "Invalid Admin ID or Password. Check your credentials in Firebase Realtime Database."
+                    )
                 }
             } else {
-                _isLoggedOut.value = false
-                _sessionPhone.value = admin.phone
-                _currentUser.value = admin
-                _loginDraft.value = LoginDraft()
-                _adminTab.value = AdminTab.OVERVIEW
-                emitMessage("Signed in to Admin Panel")
+                completeAdminSignIn(admin, "Signed in to Admin Panel")
             }
         }
     }
@@ -1601,13 +1618,14 @@ class HepiTerabelViewModel(
     fun verifyAdminSecondFactor() {
         val draft = _loginDraft.value
         if (draft.isAdminLoading) return
-        // Strictly allow only Firebase-verified Admin email to complete Step 2
-        if (!draft.isAdminVerificationStep || !draft.pendingAdminEmail.equals(ADMIN_EMAIL, ignoreCase = true)) {
+        val pendingEmail = draft.pendingAdminEmail.trim()
+        if (!draft.isAdminVerificationStep || pendingEmail.isBlank()) {
             cancelAdminVerification()
             return
         }
         val cleanId = draft.adminId.trim()
-        if (cleanId.isBlank() || draft.adminPassword.isBlank()) {
+        val cleanPassword = draft.adminPassword.trim()
+        if (cleanId.isBlank() || cleanPassword.isBlank()) {
             _loginDraft.update {
                 it.copy(adminErrorMessage = "Please enter both Admin ID and Admin Password.")
             }
@@ -1615,7 +1633,7 @@ class HepiTerabelViewModel(
         }
         _loginDraft.update { it.copy(isAdminLoading = true, adminErrorMessage = null) }
         viewModelScope.launch {
-            val verified = repository.loginAsAdmin(cleanId, draft.adminPassword)
+            val verified = repository.loginAsAdmin(cleanId, cleanPassword)
             if (verified == null) {
                 _loginDraft.update {
                     it.copy(
@@ -1626,14 +1644,9 @@ class HepiTerabelViewModel(
             } else {
                 val admin = repository.loginAsAdminByEmail(
                     uid = draft.pendingAdminUid,
-                    email = draft.pendingAdminEmail
+                    email = pendingEmail
                 ) ?: verified
-                _isLoggedOut.value = false
-                _sessionPhone.value = admin.phone
-                _currentUser.value = admin
-                _loginDraft.value = LoginDraft()
-                _adminTab.value = AdminTab.OVERVIEW
-                emitMessage("Admin verification complete. Welcome to Admin Panel.")
+                completeAdminSignIn(admin, "Admin verification complete. Welcome to Admin Panel.")
             }
         }
     }
@@ -1665,6 +1678,7 @@ class HepiTerabelViewModel(
         }
 
         val cleanEmail = draft.email.trim()
+        val cleanPassword = draft.password.trim()
 
         if (draft.isCreateAccount) {
             if (draft.name.trim().length < 2) {
@@ -1677,13 +1691,13 @@ class HepiTerabelViewModel(
                 }
                 return
             }
-            if (cleanEmail.equals(ADMIN_EMAIL, ignoreCase = true)) {
+            if (cleanEmail.equals(ADMIN_EMAIL, ignoreCase = true) || draft.role == UserRole.ADMIN) {
                 _loginDraft.update {
                     it.copy(errorMessage = "Admin accounts cannot be registered via public signup. Use Login instead.")
                 }
                 return
             }
-            if (draft.password.length < 6) {
+            if (cleanPassword.length < 6) {
                 _loginDraft.update { it.copy(errorMessage = "Password must be at least 6 characters.") }
                 return
             }
@@ -1704,7 +1718,7 @@ class HepiTerabelViewModel(
                     context = context,
                     rawName = draft.name,
                     rawEmail = cleanEmail,
-                    rawPassword = draft.password
+                    rawPassword = cleanPassword
                 ) { result ->
                     when (result) {
                         is EmailAuthResult.Success -> {
@@ -1744,31 +1758,123 @@ class HepiTerabelViewModel(
             return
         }
 
-        // Login Mode: Firebase Auth email/password sign-in
+        // Login Mode: validate trimmed inputs
+        if (cleanEmail.isBlank() || cleanPassword.isBlank()) {
+            _loginDraft.update {
+                it.copy(
+                    errorMessage = if (draft.role == UserRole.ADMIN) {
+                        "Please enter your Admin Email/ID and Password."
+                    } else {
+                        "Please enter both your email and password."
+                    }
+                )
+            }
+            return
+        }
+
+        // Login Mode — Explicit Admin role selected
+        if (draft.role == UserRole.ADMIN) {
+            if (!cleanEmail.contains("@")) {
+                _loginDraft.update { it.copy(isLoading = true, errorMessage = null) }
+                viewModelScope.launch {
+                    val admin = repository.loginAsAdmin(cleanEmail, cleanPassword)
+                    if (admin == null) {
+                        _loginDraft.update {
+                            it.copy(
+                                isLoading = false,
+                                errorMessage = "Invalid Admin ID or Password. Check your credentials in Firebase Realtime Database."
+                            )
+                        }
+                    } else {
+                        completeAdminSignIn(admin, "Signed in to Admin Panel")
+                    }
+                }
+                return
+            }
+
+            _loginDraft.update { it.copy(isLoading = true, errorMessage = null) }
+            emailAuthManager.signIn(
+                context = context,
+                rawEmail = cleanEmail,
+                rawPassword = cleanPassword
+            ) { result ->
+                when (result) {
+                    is EmailAuthResult.Success -> {
+                        viewModelScope.launch {
+                            val admin = repository.loginAsAdminByEmail(
+                                uid = result.user.uid,
+                                email = result.user.email
+                            )
+                            if (admin == null) {
+                                emailAuthManager.signOut()
+                                _loginDraft.update {
+                                    it.copy(
+                                        isLoading = false,
+                                        errorMessage = "Firebase sign-in succeeded, but this account does not have Admin permission. Switch to Rider or Captain to continue."
+                                    )
+                                }
+                            } else {
+                                completeAdminSignIn(admin, "Welcome back, Admin!")
+                            }
+                        }
+                    }
+                    is EmailAuthResult.Error -> {
+                        viewModelScope.launch {
+                            if (isCredentialAuthError(result.code)) {
+                                val rtdbAdmin = repository.loginAsAdmin(cleanEmail, cleanPassword)
+                                if (rtdbAdmin != null) {
+                                    completeAdminSignIn(rtdbAdmin, "Signed in to Admin Panel")
+                                    return@launch
+                                }
+                            }
+                            _loginDraft.update {
+                                it.copy(
+                                    isLoading = false,
+                                    errorMessage = "Firebase Auth sign-in failed: ${result.message}"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        // Login Mode — Rider or Captain selected (also supports direct Admin ID / Admin account auto-routing)
+        if (!cleanEmail.contains("@")) {
+            _loginDraft.update { it.copy(isLoading = true, errorMessage = null) }
+            viewModelScope.launch {
+                val admin = repository.loginAsAdmin(cleanEmail, cleanPassword)
+                if (admin != null) {
+                    completeAdminSignIn(admin, "Admin account detected. Opened Admin Panel.")
+                } else {
+                    _loginDraft.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = "Please enter a valid email address, or select Admin role to sign in with an Admin ID."
+                        )
+                    }
+                }
+            }
+            return
+        }
+
         _loginDraft.update { it.copy(isLoading = true, errorMessage = null) }
         emailAuthManager.signIn(
             context = context,
             rawEmail = cleanEmail,
-            rawPassword = draft.password
+            rawPassword = cleanPassword
         ) { result ->
             when (result) {
                 is EmailAuthResult.Success -> {
                     viewModelScope.launch {
-                        // Step 1 for Admin email -> require Step 2 Admin Security Verification before Admin Panel
-                        if (result.user.email.equals(ADMIN_EMAIL, ignoreCase = true)) {
-                            _loginDraft.update {
-                                it.copy(
-                                    isLoading = false,
-                                    isAdminVerificationStep = true,
-                                    pendingAdminUid = result.user.uid,
-                                    pendingAdminEmail = result.user.email,
-                                    adminId = "",
-                                    adminPassword = "",
-                                    adminErrorMessage = null,
-                                    errorMessage = null
-                                )
-                            }
-                            emitMessage("Step 1 verified. Complete Admin Security Verification to continue.")
+                        // Auto-route authorized Admin accounts straight to the Admin Panel
+                        val admin = repository.loginAsAdminByEmail(
+                            uid = result.user.uid,
+                            email = result.user.email
+                        )
+                        if (admin != null) {
+                            completeAdminSignIn(admin, "Admin account verified. Welcome to Admin Panel.")
                             return@launch
                         }
 
@@ -1781,12 +1887,16 @@ class HepiTerabelViewModel(
                             isCreateAccount = false
                         )
                         userResult.onSuccess { user ->
-                            _isLoggedOut.value = false
-                            _sessionPhone.value = user.phone
-                            _currentUser.value = user
-                            _loginDraft.value = LoginDraft()
-                            _currentTab.value = MainTab.HOME
-                            emitMessage("Welcome back, ${user.name}! Signed in as ${user.userRole().label}.")
+                            if (user.userRole() == UserRole.ADMIN) {
+                                completeAdminSignIn(user, "Admin account verified. Welcome to Admin Panel.")
+                            } else {
+                                _isLoggedOut.value = false
+                                _sessionPhone.value = user.phone
+                                _currentUser.value = user
+                                _loginDraft.value = LoginDraft()
+                                _currentTab.value = MainTab.HOME
+                                emitMessage("Welcome back, ${user.name}! Signed in as ${user.userRole().label}.")
+                            }
                         }.onFailure { err ->
                             emailAuthManager.signOut()
                             _loginDraft.update {
@@ -1799,7 +1909,16 @@ class HepiTerabelViewModel(
                     }
                 }
                 is EmailAuthResult.Error -> {
-                    _loginDraft.update { it.copy(isLoading = false, errorMessage = result.message) }
+                    viewModelScope.launch {
+                        if (isCredentialAuthError(result.code)) {
+                            val rtdbAdmin = repository.loginAsAdmin(cleanEmail, cleanPassword)
+                            if (rtdbAdmin != null) {
+                                completeAdminSignIn(rtdbAdmin, "Admin account verified. Welcome to Admin Panel.")
+                                return@launch
+                            }
+                        }
+                        _loginDraft.update { it.copy(isLoading = false, errorMessage = result.message) }
+                    }
                 }
             }
         }
