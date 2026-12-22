@@ -47,7 +47,10 @@ import com.example.data.remote.DistributorApplicationsState
 import com.example.data.remote.EmailAuthResult
 import com.example.data.remote.FetchResult
 import com.example.data.remote.FirebaseEmailAuthManager
+import com.example.data.remote.FirebaseFirestoreUsersRepository
+import com.example.data.remote.FirestoreLookupResult
 import com.example.data.remote.NominatimGeocodingClient
+import com.example.data.remote.PasswordResetResult
 import com.example.data.repository.DistributorAuthResult
 import com.example.data.repository.RideRepository
 import kotlinx.coroutines.Job
@@ -156,6 +159,11 @@ data class BookingDraft(
         get() = computeDistanceKm(pickupLandmark, dropoffLandmark)
 }
 
+enum class StaffAuthTab {
+    ADMIN,
+    DISTRIBUTOR
+}
+
 data class LoginDraft(
     val isCreateAccount: Boolean = false,
     val name: String = "",
@@ -172,6 +180,18 @@ data class LoginDraft(
     val adminPassword: String = "",
     val isAdminLoading: Boolean = false,
     val adminErrorMessage: String? = null,
+    val isStaffAuthModalOpen: Boolean = false,
+    val staffAuthTab: StaffAuthTab = StaffAuthTab.ADMIN,
+    val staffEmail: String = "",
+    val staffPhone: String = "",
+    val staffPassword: String = "",
+    val isStaffAuthLoading: Boolean = false,
+    val staffAuthError: String? = null,
+    val isForgotPasswordOpen: Boolean = false,
+    val forgotPasswordPhone: String = "",
+    val isForgotPasswordLoading: Boolean = false,
+    val forgotPasswordError: String? = null,
+    val forgotPasswordSuccessMessage: String? = null,
     val errorMessage: String? = null
 )
 
@@ -403,6 +423,7 @@ class HepiTerabelViewModel(
 
     private val geocodingClient = NominatimGeocodingClient()
     private val emailAuthManager = FirebaseEmailAuthManager()
+    private val firestoreUsersRepo = FirebaseFirestoreUsersRepository()
     private val _placeSuggestions = MutableStateFlow<List<Landmark>>(emptyList())
     private val _isSearchingPlaces = MutableStateFlow(false)
     private val _isFetchingGps = MutableStateFlow(false)
@@ -1470,7 +1491,7 @@ class HepiTerabelViewModel(
         _loginDraft.update {
             it.copy(
                 isCreateAccount = isCreateAccount,
-                role = if (isCreateAccount && it.role == UserRole.ADMIN) UserRole.RIDER else it.role,
+                role = if (it.role == UserRole.ADMIN) UserRole.RIDER else it.role,
                 errorMessage = null,
                 isLoading = false
             )
@@ -1548,15 +1569,475 @@ class HepiTerabelViewModel(
 
     fun updateLoginRole(role: UserRole) {
         _loginDraft.update { current ->
-            val safeRole = if (current.isCreateAccount && role == UserRole.ADMIN) {
-                UserRole.RIDER
-            } else {
-                role
-            }
+            val safeRole = if (role == UserRole.ADMIN) UserRole.RIDER else role
             current.copy(
                 role = safeRole,
                 errorMessage = null
             )
+        }
+    }
+
+    // --- Hidden 5-Tap Logo Trigger -> Restricted Access Modal (#staffAuthModal) ---
+    fun openStaffAuthModal(initialTab: StaffAuthTab = StaffAuthTab.ADMIN) {
+        _loginDraft.update { current ->
+            current.copy(
+                isStaffAuthModalOpen = true,
+                staffAuthTab = initialTab,
+                staffEmail = "",
+                staffPhone = "",
+                staffPassword = "",
+                isStaffAuthLoading = false,
+                staffAuthError = null
+            )
+        }
+    }
+
+    fun dismissStaffAuthModal() {
+        _loginDraft.update { current ->
+            current.copy(
+                isStaffAuthModalOpen = false,
+                staffEmail = "",
+                staffPhone = "",
+                staffPassword = "",
+                isStaffAuthLoading = false,
+                staffAuthError = null
+            )
+        }
+    }
+
+    fun selectStaffAuthTab(tab: StaffAuthTab) {
+        _loginDraft.update { current ->
+            current.copy(
+                staffAuthTab = tab,
+                staffAuthError = null
+            )
+        }
+    }
+
+    fun updateStaffEmail(email: String) {
+        _loginDraft.update { current ->
+            current.copy(
+                staffEmail = email,
+                staffAuthError = null
+            )
+        }
+    }
+
+    fun updateStaffPhone(phone: String) {
+        val digitsOnly = phone.filter { it.isDigit() }.take(10)
+        _loginDraft.update { current ->
+            current.copy(
+                staffPhone = digitsOnly,
+                staffAuthError = null
+            )
+        }
+    }
+
+    fun updateStaffPassword(password: String) {
+        _loginDraft.update { current ->
+            current.copy(
+                staffPassword = password,
+                staffAuthError = null
+            )
+        }
+    }
+
+    fun openDistributorKycFromStaffModal() {
+        _loginDraft.update {
+            it.copy(
+                isStaffAuthModalOpen = false,
+                staffEmail = "",
+                staffPhone = "",
+                staffPassword = "",
+                isStaffAuthLoading = false,
+                staffAuthError = null
+            )
+        }
+        _isDistributorLoginOpen.value = true
+        _isDistributorKycStatusOpen.value = true
+    }
+
+    fun submitStaffAuth(context: Context) {
+        val draft = _loginDraft.value
+        if (draft.isStaffAuthLoading) return
+
+        val tab = draft.staffAuthTab
+        val cleanPassword = draft.staffPassword.trim()
+
+        // Admin Login: check RTDB /app_config/admin_auth (and built-in defaults) FIRST so valid Admin
+        // credentials never trigger a failing Firebase signInWithPassword / reCAPTCHA request.
+        if (tab == StaffAuthTab.ADMIN) {
+            val cleanEmail = draft.staffEmail.trim().lowercase(Locale.US)
+            if (cleanEmail.isBlank() || !android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+                _loginDraft.update {
+                    it.copy(staffAuthError = "Please enter a valid Admin email address.")
+                }
+                return
+            }
+            if (cleanPassword.isBlank()) {
+                _loginDraft.update {
+                    it.copy(staffAuthError = "Please enter your password.")
+                }
+                return
+            }
+
+            _loginDraft.update { it.copy(isStaffAuthLoading = true, staffAuthError = null) }
+            viewModelScope.launch {
+                val rtdbAdmin = repository.loginAsAdmin(cleanEmail, cleanPassword)
+                if (rtdbAdmin != null) {
+                    completeAdminSignIn(rtdbAdmin, "Welcome back, Admin!")
+                    return@launch
+                }
+
+                // Secondary path: Firebase Auth email/password -> verify Firestore users/{uid}.role === "admin"
+                emailAuthManager.signIn(
+                    context = context,
+                    rawEmail = cleanEmail,
+                    rawPassword = cleanPassword
+                ) { result ->
+                    when (result) {
+                        is EmailAuthResult.Success -> {
+                            viewModelScope.launch {
+                                val roleCheck = firestoreUsersRepo.getUserRoleByUid(
+                                    context = context,
+                                    uid = result.user.uid
+                                )
+                                val rawRole = roleCheck.getOrElse { err ->
+                                    // If Firestore profile is missing for an authorized RTDB admin email, allow it
+                                    val rtdbVerified = repository.loginAsAdminByEmail(
+                                        uid = result.user.uid,
+                                        email = result.user.email.ifBlank { cleanEmail }
+                                    )
+                                    if (rtdbVerified != null) {
+                                        completeAdminSignIn(rtdbVerified, "Welcome back, Admin!")
+                                        return@launch
+                                    }
+                                    emailAuthManager.signOut()
+                                    _loginDraft.update {
+                                        it.copy(
+                                            isStaffAuthLoading = false,
+                                            staffAuthError = err.localizedMessage
+                                                ?: "Unable to verify account role in Firestore."
+                                        )
+                                    }
+                                    return@launch
+                                }.trim().lowercase(Locale.US)
+
+                                if (rawRole != "admin") {
+                                    emailAuthManager.signOut()
+                                    _loginDraft.update {
+                                        it.copy(
+                                            isStaffAuthLoading = false,
+                                            staffAuthError = "Access denied. This account does not have Admin permission."
+                                        )
+                                    }
+                                    return@launch
+                                }
+                                val adminResult = repository.loginOrRegisterEmailUser(
+                                    uid = result.user.uid,
+                                    email = result.user.email.ifBlank { cleanEmail },
+                                    name = result.user.displayName,
+                                    mobilePhone = "",
+                                    role = UserRole.ADMIN,
+                                    isCreateAccount = false
+                                )
+                                adminResult.onSuccess { adminUser ->
+                                    completeAdminSignIn(adminUser, "Welcome back, Admin!")
+                                }.onFailure { err ->
+                                    emailAuthManager.signOut()
+                                    _loginDraft.update {
+                                        it.copy(
+                                            isStaffAuthLoading = false,
+                                            staffAuthError = err.localizedMessage
+                                                ?: "Could not open Admin Panel right now."
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        is EmailAuthResult.Error -> {
+                            val message = if (isCredentialAuthError(result)) {
+                                "Incorrect email or password. Ensure the password matches Firebase Authentication (or your RTDB /app_config/admin_auth credentials)."
+                            } else {
+                                result.message
+                            }
+                            _loginDraft.update {
+                                it.copy(
+                                    isStaffAuthLoading = false,
+                                    staffAuthError = message
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        // Distributor Login: 10-digit Mobile -> Firestore users lookup -> signInWithEmailAndPassword -> role === "distributor"
+        val cleanedMobile = FirebaseFirestoreUsersRepository.cleanMobileNumber(draft.staffPhone)
+
+        if (cleanedMobile.length != 10) {
+            _loginDraft.update {
+                it.copy(staffAuthError = "Please enter a valid 10-digit mobile number.")
+            }
+            return
+        }
+        if (cleanPassword.isBlank()) {
+            _loginDraft.update {
+                it.copy(staffAuthError = "Please enter your password.")
+            }
+            return
+        }
+
+        _loginDraft.update { it.copy(isStaffAuthLoading = true, staffAuthError = null) }
+        viewModelScope.launch {
+            when (val lookup = firestoreUsersRepo.findUserByMobile(context, cleanedMobile)) {
+                is FirestoreLookupResult.NotFound -> {
+                    _loginDraft.update {
+                        it.copy(
+                            isStaffAuthLoading = false,
+                            staffAuthError = "No staff account found for +91 $cleanedMobile."
+                        )
+                    }
+                }
+                is FirestoreLookupResult.Error -> {
+                    _loginDraft.update {
+                        it.copy(
+                            isStaffAuthLoading = false,
+                            staffAuthError = lookup.message
+                        )
+                    }
+                }
+                is FirestoreLookupResult.Found -> {
+                    val record = lookup.record
+                    emailAuthManager.signIn(
+                        context = context,
+                        rawEmail = record.email,
+                        rawPassword = cleanPassword
+                    ) { result ->
+                        when (result) {
+                            is EmailAuthResult.Success -> {
+                                viewModelScope.launch {
+                                    val roleCheck = firestoreUsersRepo.getUserRoleByUid(
+                                        context = context,
+                                        uid = result.user.uid
+                                    )
+                                    val rawRole = roleCheck.getOrElse { err ->
+                                        emailAuthManager.signOut()
+                                        _loginDraft.update {
+                                            it.copy(
+                                                isStaffAuthLoading = false,
+                                                staffAuthError = err.localizedMessage
+                                                    ?: "Unable to verify account role in Firestore."
+                                            )
+                                        }
+                                        return@launch
+                                    }.trim().lowercase(Locale.US)
+
+                                    when (tab) {
+                                        StaffAuthTab.ADMIN -> {
+                                            if (rawRole != "admin") {
+                                                emailAuthManager.signOut()
+                                                _loginDraft.update {
+                                                    it.copy(
+                                                        isStaffAuthLoading = false,
+                                                        staffAuthError = "Access denied. This account does not have Admin permission."
+                                                    )
+                                                }
+                                                return@launch
+                                            }
+                                            val adminResult = repository.loginOrRegisterEmailUser(
+                                                uid = result.user.uid,
+                                                email = record.email,
+                                                name = result.user.displayName,
+                                                mobilePhone = cleanedMobile,
+                                                role = UserRole.ADMIN,
+                                                isCreateAccount = false
+                                            )
+                                            adminResult.onSuccess { adminUser ->
+                                                completeAdminSignIn(adminUser, "Welcome back, Admin!")
+                                            }.onFailure { err ->
+                                                emailAuthManager.signOut()
+                                                _loginDraft.update {
+                                                    it.copy(
+                                                        isStaffAuthLoading = false,
+                                                        staffAuthError = err.localizedMessage
+                                                            ?: "Could not open Admin Panel right now."
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        StaffAuthTab.DISTRIBUTOR -> {
+                                            if (rawRole != "distributor") {
+                                                emailAuthManager.signOut()
+                                                _loginDraft.update {
+                                                    it.copy(
+                                                        isStaffAuthLoading = false,
+                                                        staffAuthError = "Access denied. This account does not have Distributor permission."
+                                                    )
+                                                }
+                                                return@launch
+                                            }
+                                            when (val distResult = repository.resolveDistributorSessionForAuth(
+                                                uid = result.user.uid,
+                                                mobile = cleanedMobile,
+                                                email = record.email,
+                                                displayName = result.user.displayName
+                                            )) {
+                                                is DistributorAuthResult.Success -> {
+                                                    _activeDistributorId.value = distResult.distributor.id
+                                                    _distributorTab.value = DistributorTab.ONLINE
+                                                    _isDistributorLoginOpen.value = false
+                                                    _isDistributorKycStatusOpen.value = false
+                                                    _loginDraft.value = LoginDraft()
+                                                    emitMessage("Welcome, ${distResult.distributor.name}!")
+                                                }
+                                                DistributorAuthResult.Inactive -> {
+                                                    emailAuthManager.signOut()
+                                                    _loginDraft.update {
+                                                        it.copy(
+                                                            isStaffAuthLoading = false,
+                                                            staffAuthError = "This Distributor account is deactivated. Contact Admin."
+                                                        )
+                                                    }
+                                                }
+                                                DistributorAuthResult.InvalidCredentials -> {
+                                                    emailAuthManager.signOut()
+                                                    _loginDraft.update {
+                                                        it.copy(
+                                                            isStaffAuthLoading = false,
+                                                            staffAuthError = "Could not load your Distributor account. Contact Admin."
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            is EmailAuthResult.Error -> {
+                                val message = if (isCredentialAuthError(result)) {
+                                    "Incorrect password. Please check your password and try again."
+                                } else {
+                                    result.message
+                                }
+                                _loginDraft.update {
+                                    it.copy(
+                                        isStaffAuthLoading = false,
+                                        staffAuthError = message
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun openForgotPassword() {
+        _loginDraft.update { current ->
+            current.copy(
+                isForgotPasswordOpen = true,
+                forgotPasswordPhone = FirebaseFirestoreUsersRepository.cleanMobileNumber(current.phone),
+                isForgotPasswordLoading = false,
+                forgotPasswordError = null,
+                forgotPasswordSuccessMessage = null
+            )
+        }
+    }
+
+    fun dismissForgotPassword() {
+        _loginDraft.update { current ->
+            current.copy(
+                isForgotPasswordOpen = false,
+                isForgotPasswordLoading = false,
+                forgotPasswordError = null,
+                forgotPasswordSuccessMessage = null
+            )
+        }
+    }
+
+    fun updateForgotPasswordPhone(phone: String) {
+        val digitsOnly = phone.filter { it.isDigit() }.take(10)
+        _loginDraft.update { current ->
+            current.copy(
+                forgotPasswordPhone = digitsOnly,
+                forgotPasswordError = null,
+                forgotPasswordSuccessMessage = null
+            )
+        }
+    }
+
+    fun submitForgotPassword(context: Context) {
+        val draft = _loginDraft.value
+        if (draft.isForgotPasswordLoading) return
+
+        val cleanedMobile = FirebaseFirestoreUsersRepository.cleanMobileNumber(draft.forgotPasswordPhone)
+        if (cleanedMobile.length != 10) {
+            _loginDraft.update {
+                it.copy(forgotPasswordError = "Please enter your registered 10-digit mobile number.")
+            }
+            return
+        }
+
+        _loginDraft.update {
+            it.copy(
+                isForgotPasswordLoading = true,
+                forgotPasswordError = null,
+                forgotPasswordSuccessMessage = null
+            )
+        }
+
+        viewModelScope.launch {
+            when (val lookup = firestoreUsersRepo.findUserByMobile(context, cleanedMobile)) {
+                is FirestoreLookupResult.NotFound -> {
+                    _loginDraft.update {
+                        it.copy(
+                            isForgotPasswordLoading = false,
+                            forgotPasswordError = "No account found for +91 $cleanedMobile. Please check the number or create an account."
+                        )
+                    }
+                }
+                is FirestoreLookupResult.Error -> {
+                    _loginDraft.update {
+                        it.copy(
+                            isForgotPasswordLoading = false,
+                            forgotPasswordError = lookup.message
+                        )
+                    }
+                }
+                is FirestoreLookupResult.Found -> {
+                    val recoveryEmail = lookup.record.email
+                    val maskedEmail = FirebaseFirestoreUsersRepository.maskEmail(recoveryEmail)
+                    emailAuthManager.sendPasswordResetEmail(
+                        context = context,
+                        rawEmail = recoveryEmail
+                    ) { resetResult ->
+                        when (resetResult) {
+                            is PasswordResetResult.Success -> {
+                                _loginDraft.update {
+                                    it.copy(
+                                        isForgotPasswordLoading = false,
+                                        forgotPasswordError = null,
+                                        forgotPasswordSuccessMessage =
+                                            "Password reset link sent to $maskedEmail. Please check your Inbox or Spam folder."
+                                    )
+                                }
+                            }
+                            is PasswordResetResult.Error -> {
+                                _loginDraft.update {
+                                    it.copy(
+                                        isForgotPasswordLoading = false,
+                                        forgotPasswordError = resetResult.message
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1712,7 +2193,7 @@ class HepiTerabelViewModel(
         _loginDraft.value = LoginDraft()
     }
 
-    fun submitEmailAuth(context: android.content.Context) {
+    fun submitEmailAuth(context: Context) {
         val draft = _loginDraft.value
         if (draft.isLoading) return
 
@@ -1733,43 +2214,54 @@ class HepiTerabelViewModel(
             return
         }
 
-        val cleanEmail = draft.email.trim()
+        val cleanedMobile = FirebaseFirestoreUsersRepository.cleanMobileNumber(draft.phone)
+        val cleanEmail = draft.email.trim().lowercase(Locale.US)
         val cleanPassword = draft.password.trim()
 
         if (draft.isCreateAccount) {
-            if (draft.name.trim().length < 2) {
-                _loginDraft.update { it.copy(errorMessage = "Please enter your full name.") }
-                return
-            }
-            if (draft.phone.length != 10) {
+            if (cleanedMobile.length != 10) {
                 _loginDraft.update {
-                    it.copy(errorMessage = "Please enter a valid 10-digit Indian mobile number.")
+                    it.copy(errorMessage = "Please enter a valid 10-digit mobile number.")
                 }
                 return
             }
-            if (cleanEmail.equals(ADMIN_EMAIL, ignoreCase = true) || draft.role == UserRole.ADMIN) {
+            if (cleanEmail.isBlank() || !android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
                 _loginDraft.update {
-                    it.copy(errorMessage = "Admin accounts cannot be registered via public signup. Use Login instead.")
+                    it.copy(errorMessage = "Please enter a valid recovery email address.")
                 }
                 return
             }
             if (cleanPassword.length < 6) {
-                _loginDraft.update { it.copy(errorMessage = "Password must be at least 6 characters.") }
+                _loginDraft.update {
+                    it.copy(errorMessage = "Password must be at least 6 characters.")
+                }
                 return
             }
 
             _loginDraft.update { it.copy(isLoading = true, errorMessage = null) }
             viewModelScope.launch {
-                val phoneFree = repository.isMobileAvailableForSignup(draft.phone)
-                if (!phoneFree) {
+                val mobileCheck = firestoreUsersRepo.isMobileRegistered(context, cleanedMobile)
+                val alreadyInFirestore = mobileCheck.getOrElse { err ->
                     _loginDraft.update {
                         it.copy(
                             isLoading = false,
-                            errorMessage = "This mobile number is already registered to another account."
+                            errorMessage = err.localizedMessage
+                                ?: "Could not check mobile number right now. Please try again."
                         )
                     }
                     return@launch
                 }
+                if (alreadyInFirestore) {
+                    _loginDraft.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = "This mobile number is already registered. Switch to Login to sign in."
+                        )
+                    }
+                    return@launch
+                }
+
+                val selectedRole = draft.role
                 emailAuthManager.createAccount(
                     context = context,
                     rawName = draft.name,
@@ -1779,21 +2271,44 @@ class HepiTerabelViewModel(
                     when (result) {
                         is EmailAuthResult.Success -> {
                             viewModelScope.launch {
+                                val firestoreSave = firestoreUsersRepo.saveUserProfile(
+                                    context = context,
+                                    uid = result.user.uid,
+                                    rawMobile = cleanedMobile,
+                                    rawEmail = result.user.email.ifBlank { cleanEmail },
+                                    role = selectedRole
+                                )
+                                if (firestoreSave.isFailure) {
+                                    emailAuthManager.signOut()
+                                    _loginDraft.update {
+                                        it.copy(
+                                            isLoading = false,
+                                            errorMessage = firestoreSave.exceptionOrNull()?.localizedMessage
+                                                ?: "Account created, but saving mobile profile in Firestore failed."
+                                        )
+                                    }
+                                    return@launch
+                                }
+
                                 val userResult = repository.loginOrRegisterEmailUser(
                                     uid = result.user.uid,
-                                    email = result.user.email,
+                                    email = result.user.email.ifBlank { cleanEmail },
                                     name = draft.name,
-                                    mobilePhone = draft.phone,
-                                    role = if (draft.role == UserRole.ADMIN) UserRole.RIDER else draft.role,
+                                    mobilePhone = cleanedMobile,
+                                    role = selectedRole,
                                     isCreateAccount = true
                                 )
                                 userResult.onSuccess { user ->
-                                    _isLoggedOut.value = false
-                                    _sessionPhone.value = user.phone
-                                    _currentUser.value = user
-                                    _loginDraft.value = LoginDraft()
-                                    _currentTab.value = MainTab.HOME
-                                    emitMessage("Account created, ${user.name}! Signed in as ${user.userRole().label}.")
+                                    if (user.userRole() == UserRole.ADMIN) {
+                                        completeAdminSignIn(user, "Admin account created! Welcome to Admin Panel.")
+                                    } else {
+                                        _isLoggedOut.value = false
+                                        _sessionPhone.value = user.phone
+                                        _currentUser.value = user
+                                        _loginDraft.value = LoginDraft()
+                                        _currentTab.value = MainTab.HOME
+                                        emitMessage("Account created, ${user.name}! Signed in as ${user.userRole().label}.")
+                                    }
                                 }.onFailure { err ->
                                     emailAuthManager.signOut()
                                     _loginDraft.update {
@@ -1814,198 +2329,112 @@ class HepiTerabelViewModel(
             return
         }
 
-        // Login Mode: validate trimmed inputs
-        if (cleanEmail.isBlank() || cleanPassword.isBlank()) {
+        // Login Mode: clean 10-digit mobile number -> Firestore lookup -> Firebase signInWithEmailAndPassword
+        if (cleanedMobile.length != 10) {
             _loginDraft.update {
-                it.copy(
-                    errorMessage = if (draft.role == UserRole.ADMIN) {
-                        "Please enter your Admin Email/ID and Password."
-                    } else {
-                        "Please enter both your email and password."
-                    }
-                )
+                it.copy(errorMessage = "Please enter a valid 10-digit mobile number.")
             }
             return
         }
-
-        // Login Mode — Explicit Admin role selected
-        if (draft.role == UserRole.ADMIN) {
-            _loginDraft.update { it.copy(isLoading = true, errorMessage = null) }
-            viewModelScope.launch {
-                // Check RTDB /app_config/admin_auth (and default admin creds) FIRST to avoid
-                // unnecessary failed Firebase signInWithPassword / reCAPTCHA calls.
-                val rtdbAdmin = repository.loginAsAdmin(cleanEmail, cleanPassword)
-                if (rtdbAdmin != null) {
-                    completeAdminSignIn(rtdbAdmin, "Signed in to Admin Panel")
-                    return@launch
-                }
-
-                if (!cleanEmail.contains("@")) {
-                    _loginDraft.update {
-                        it.copy(
-                            isLoading = false,
-                            errorMessage = "Invalid Admin ID or Password. Check your credentials in Firebase Realtime Database."
-                        )
-                    }
-                    return@launch
-                }
-
-                emailAuthManager.signIn(
-                    context = context,
-                    rawEmail = cleanEmail,
-                    rawPassword = cleanPassword
-                ) { result ->
-                    when (result) {
-                        is EmailAuthResult.Success -> {
-                            viewModelScope.launch {
-                                val admin = repository.loginAsAdminByEmail(
-                                    uid = result.user.uid,
-                                    email = result.user.email
-                                )
-                                if (admin == null) {
-                                    emailAuthManager.signOut()
-                                    _loginDraft.update {
-                                        it.copy(
-                                            isLoading = false,
-                                            errorMessage = "Firebase sign-in succeeded, but this account does not have Admin permission. Switch to Rider or Captain to continue."
-                                        )
-                                    }
-                                } else {
-                                    completeAdminSignIn(admin, "Welcome back, Admin!")
-                                }
-                            }
-                        }
-                        is EmailAuthResult.Error -> {
-                            _loginDraft.update {
-                                it.copy(
-                                    isLoading = false,
-                                    errorMessage = "Firebase Auth sign-in failed: ${result.message}"
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            return
-        }
-
-        // Login Mode — Rider or Captain selected (also supports direct Admin ID / Admin account auto-routing)
-        if (!cleanEmail.contains("@") || cleanEmail.equals(ADMIN_EMAIL, ignoreCase = true)) {
-            _loginDraft.update { it.copy(isLoading = true, errorMessage = null) }
-            viewModelScope.launch {
-                val admin = repository.loginAsAdmin(cleanEmail, cleanPassword)
-                if (admin != null) {
-                    completeAdminSignIn(admin, "Admin account detected. Opened Admin Panel.")
-                    return@launch
-                }
-                if (!cleanEmail.contains("@")) {
-                    _loginDraft.update {
-                        it.copy(
-                            isLoading = false,
-                            errorMessage = "Please enter a valid email address, or select Admin role to sign in with an Admin ID."
-                        )
-                    }
-                    return@launch
-                }
-                // Fall through to Firebase Auth for ADMIN_EMAIL if its Firebase Auth password differs from RTDB
-                emailAuthManager.signIn(
-                    context = context,
-                    rawEmail = cleanEmail,
-                    rawPassword = cleanPassword
-                ) { result ->
-                    when (result) {
-                        is EmailAuthResult.Success -> {
-                            viewModelScope.launch {
-                                val verifiedAdmin = repository.loginAsAdminByEmail(
-                                    uid = result.user.uid,
-                                    email = result.user.email
-                                )
-                                if (verifiedAdmin != null) {
-                                    completeAdminSignIn(verifiedAdmin, "Admin account verified. Welcome to Admin Panel.")
-                                } else {
-                                    emailAuthManager.signOut()
-                                    _loginDraft.update {
-                                        it.copy(
-                                            isLoading = false,
-                                            errorMessage = "Firebase sign-in succeeded, but this account does not have Admin permission."
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        is EmailAuthResult.Error -> {
-                            _loginDraft.update {
-                                it.copy(
-                                    isLoading = false,
-                                    errorMessage = "Firebase Auth sign-in failed: ${result.message}"
-                                )
-                            }
-                        }
-                    }
-                }
+        if (cleanPassword.isBlank()) {
+            _loginDraft.update {
+                it.copy(errorMessage = "Please enter your password.")
             }
             return
         }
 
         _loginDraft.update { it.copy(isLoading = true, errorMessage = null) }
-        emailAuthManager.signIn(
-            context = context,
-            rawEmail = cleanEmail,
-            rawPassword = cleanPassword
-        ) { result ->
-            when (result) {
-                is EmailAuthResult.Success -> {
-                    viewModelScope.launch {
-                        // Auto-route authorized Admin accounts straight to the Admin Panel
-                        val admin = repository.loginAsAdminByEmail(
-                            uid = result.user.uid,
-                            email = result.user.email
-                        )
-                        if (admin != null) {
-                            completeAdminSignIn(admin, "Admin account verified. Welcome to Admin Panel.")
+        viewModelScope.launch {
+            when (val lookup = firestoreUsersRepo.findUserByMobile(context, cleanedMobile)) {
+                is FirestoreLookupResult.NotFound -> {
+                    if (draft.role == UserRole.ADMIN) {
+                        val rtdbAdmin = repository.loginAsAdmin(cleanedMobile, cleanPassword)
+                        if (rtdbAdmin != null) {
+                            completeAdminSignIn(rtdbAdmin, "Signed in to Admin Panel")
                             return@launch
                         }
-
-                        val userResult = repository.loginOrRegisterEmailUser(
-                            uid = result.user.uid,
-                            email = result.user.email,
-                            name = result.user.displayName,
-                            mobilePhone = "",
-                            role = if (draft.role == UserRole.ADMIN) UserRole.RIDER else draft.role,
-                            isCreateAccount = false
+                    }
+                    _loginDraft.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = "Mobile number not found. Switch to Create Account to sign up."
                         )
-                        userResult.onSuccess { user ->
-                            if (user.userRole() == UserRole.ADMIN) {
-                                completeAdminSignIn(user, "Admin account verified. Welcome to Admin Panel.")
-                            } else {
-                                _isLoggedOut.value = false
-                                _sessionPhone.value = user.phone
-                                _currentUser.value = user
-                                _loginDraft.value = LoginDraft()
-                                _currentTab.value = MainTab.HOME
-                                emitMessage("Welcome back, ${user.name}! Signed in as ${user.userRole().label}.")
-                            }
-                        }.onFailure { err ->
-                            emailAuthManager.signOut()
-                            _loginDraft.update {
-                                it.copy(
-                                    isLoading = false,
-                                    errorMessage = err.localizedMessage ?: "Could not sign in right now."
-                                )
-                            }
-                        }
                     }
                 }
-                is EmailAuthResult.Error -> {
-                    viewModelScope.launch {
-                        if (isCredentialAuthError(result)) {
-                            val rtdbAdmin = repository.loginAsAdmin(cleanEmail, cleanPassword)
-                            if (rtdbAdmin != null) {
-                                completeAdminSignIn(rtdbAdmin, "Admin account verified. Welcome to Admin Panel.")
-                                return@launch
+                is FirestoreLookupResult.Error -> {
+                    if (draft.role == UserRole.ADMIN) {
+                        val rtdbAdmin = repository.loginAsAdmin(cleanedMobile, cleanPassword)
+                        if (rtdbAdmin != null) {
+                            completeAdminSignIn(rtdbAdmin, "Signed in to Admin Panel")
+                            return@launch
+                        }
+                    }
+                    _loginDraft.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = lookup.message
+                        )
+                    }
+                }
+                is FirestoreLookupResult.Found -> {
+                    val record = lookup.record
+                    emailAuthManager.signIn(
+                        context = context,
+                        rawEmail = record.email,
+                        rawPassword = cleanPassword
+                    ) { result ->
+                        when (result) {
+                            is EmailAuthResult.Success -> {
+                                viewModelScope.launch {
+                                    val resolvedRole = if (record.userRole() == UserRole.ADMIN) {
+                                        UserRole.ADMIN
+                                    } else {
+                                        record.userRole()
+                                    }
+                                    val userResult = repository.loginOrRegisterEmailUser(
+                                        uid = result.user.uid,
+                                        email = record.email,
+                                        name = result.user.displayName,
+                                        mobilePhone = cleanedMobile,
+                                        role = resolvedRole,
+                                        isCreateAccount = false
+                                    )
+                                    userResult.onSuccess { user ->
+                                        if (user.userRole() == UserRole.ADMIN) {
+                                            completeAdminSignIn(user, "Welcome back, Admin!")
+                                        } else {
+                                            _isLoggedOut.value = false
+                                            _sessionPhone.value = user.phone
+                                            _currentUser.value = user
+                                            _loginDraft.value = LoginDraft()
+                                            _currentTab.value = MainTab.HOME
+                                            emitMessage("Welcome back, ${user.name}! Signed in as ${user.userRole().label}.")
+                                        }
+                                    }.onFailure { err ->
+                                        emailAuthManager.signOut()
+                                        _loginDraft.update {
+                                            it.copy(
+                                                isLoading = false,
+                                                errorMessage = err.localizedMessage ?: "Could not sign in right now."
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            is EmailAuthResult.Error -> {
+                                val message = if (isCredentialAuthError(result)) {
+                                    "Incorrect password. Please try again or tap \"Forgot Password?\"."
+                                } else {
+                                    result.message
+                                }
+                                _loginDraft.update {
+                                    it.copy(
+                                        isLoading = false,
+                                        errorMessage = message
+                                    )
+                                }
                             }
                         }
-                        _loginDraft.update { it.copy(isLoading = false, errorMessage = result.message) }
                     }
                 }
             }

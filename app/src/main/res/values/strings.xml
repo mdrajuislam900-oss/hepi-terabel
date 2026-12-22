@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Hepi Terabel</string>
     <string name="brand_tagline">Fast rides. Fair fares. Every turn.</string>
-    <string name="login_subtitle">Sign in or create a free account to ride or earn with Hepi Terabel.</string>
+    <string name="login_subtitle">Sign in with your +91 mobile number and password — no SMS OTP needed.</string>
     <string name="role_rider_title">Rider</string>
     <string name="role_rider_subtitle">Book a Ride</string>
     <string name="role_captain_title">Captain</string>

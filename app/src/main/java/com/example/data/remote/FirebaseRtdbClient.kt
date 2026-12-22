@@ -542,11 +542,11 @@ class FirebaseRtdbClient(
                 when (val result = getJson(ADMIN_AUTH_RTDB_PATH)) {
                     is FetchResult.Success -> {
                         val obj = result.data ?: return@withContext FetchResult.Success(null)
-                        val adminId = obj.optString("adminId", "").trim()
-                        val adminPassword = obj.optString("adminPassword", "")
-                        val adminEmail = obj.optString("adminEmail", "").trim()
+                        val adminId = optFirstNonBlank(obj, "adminId", "id", "username")
+                        val adminPassword = optFirstNonBlank(obj, "adminPassword", "password")
+                        val adminEmail = optFirstNonBlank(obj, "adminEmail", "email")
                         val updatedAt = obj.optLong("updatedAt", 0L)
-                        if (adminId.isBlank() || adminPassword.isBlank()) {
+                        if (adminPassword.isBlank() || (adminId.isBlank() && adminEmail.isBlank())) {
                             FetchResult.Success(null)
                         } else {
                             FetchResult.Success(

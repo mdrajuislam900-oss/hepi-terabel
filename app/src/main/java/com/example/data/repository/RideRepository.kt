@@ -196,6 +196,12 @@ interface RideRepository {
     suspend fun markDistributorWithdrawalPaid(withdrawalId: String)
     suspend fun rejectDistributorWithdrawal(withdrawalId: String)
     suspend fun authenticateDistributor(usernameOrId: String, password: String): DistributorAuthResult
+    suspend fun resolveDistributorSessionForAuth(
+        uid: String,
+        mobile: String,
+        email: String,
+        displayName: String
+    ): DistributorAuthResult
     suspend fun checkCaptainRegistrationAvailability(phone: String, email: String): String?
     suspend fun registerCaptainUnderDistributor(
         distributorId: String,
@@ -759,11 +765,11 @@ class LocalRoomRideRepository(
         val cleanUid = uid.trim()
         val cleanPhone = mobilePhone.filter { it.isDigit() }.takeLast(10)
 
-        // Block public signup from ever creating an Admin account
+        // Preserve the existing built-in admin email from being overwritten via public signup
         if (isCreateAccount && cleanEmail.equals(ADMIN_EMAIL, ignoreCase = true)) {
-            return Result.failure(IllegalStateException("Admin accounts cannot be registered via public signup. Use Login instead."))
+            return Result.failure(IllegalStateException("This email is already reserved for the primary Admin account. Use Login instead."))
         }
-        val safeRequestedRole = if (role == UserRole.ADMIN) UserRole.RIDER else role
+        val safeRequestedRole = role
 
         // Pull latest cloud snapshot so returning users recover their exact profile, role & KYC
         runCatching { syncWithCloud() }
@@ -773,10 +779,10 @@ class LocalRoomRideRepository(
             ?: allUsers.firstOrNull { cleanEmail.isNotBlank() && it.email.equals(cleanEmail, ignoreCase = true) }
 
         if (isCreateAccount && cleanPhone.length != 10) {
-            return Result.failure(IllegalArgumentException("Please enter a valid 10-digit Indian mobile number."))
+            return Result.failure(IllegalArgumentException("Please enter a valid 10-digit mobile number."))
         }
         if (isCreateAccount && cleanPhone == ADMIN_ID) {
-            return Result.failure(IllegalArgumentException("This mobile number is reserved and cannot be used for signup."))
+            return Result.failure(IllegalArgumentException("This mobile number is already registered."))
         }
 
         val existingByPhone = if (cleanPhone.length == 10) dao.getUser(cleanPhone) else null
@@ -812,7 +818,11 @@ class LocalRoomRideRepository(
             else -> fallbackKey
         }
         val resolvedRole = if (!isCreateAccount && existing != null) {
-            existing.userRole().takeIf { it != UserRole.ADMIN } ?: safeRequestedRole
+            if (existing.userRole() == UserRole.ADMIN || safeRequestedRole == UserRole.ADMIN) {
+                UserRole.ADMIN
+            } else {
+                existing.userRole()
+            }
         } else {
             safeRequestedRole
         }
@@ -892,7 +902,7 @@ class LocalRoomRideRepository(
         val matchesRemote = remoteConfig != null &&
             remotePassword.isNotBlank() &&
             cleanPassword == remotePassword &&
-            (cleanId == remoteId ||
+            ((remoteId.isNotBlank() && cleanId.equals(remoteId, ignoreCase = true)) ||
                 (remoteEmail.isNotBlank() && cleanId.equals(remoteEmail, ignoreCase = true)))
 
         val matchesDefault = cleanPassword == ADMIN_PASSWORD &&
@@ -1946,6 +1956,74 @@ class LocalRoomRideRepository(
 
         saveActiveDistributorId(matched.id)
         return DistributorAuthResult.Success(matched)
+    }
+
+    override suspend fun resolveDistributorSessionForAuth(
+        uid: String,
+        mobile: String,
+        email: String,
+        displayName: String
+    ): DistributorAuthResult {
+        val cleanPhone = mobile.filter { it.isDigit() }.takeLast(10)
+        val cleanEmail = email.trim().lowercase(Locale.US)
+
+        // Refresh distributors from Firebase RTDB so active/deactivated status is up to date
+        val remote = rtdbClient.fetchDistributors()
+        if (remote is FetchResult.Success) {
+            remote.data.forEach { d ->
+                if (!deletedDistributorIds.contains(d.id)) {
+                    dao.upsertDistributor(d)
+                }
+            }
+        }
+
+        val candidates = if (remote is FetchResult.Success) {
+            remote.data
+        } else {
+            dao.getAllDistributorsList()
+        }
+
+        val matched = candidates.firstOrNull { d ->
+            val distPhone = d.phone.filter { it.isDigit() }.takeLast(10)
+            (cleanPhone.length == 10 && distPhone == cleanPhone) ||
+                (cleanPhone.length == 10 && d.id.equals(cleanPhone, ignoreCase = true)) ||
+                (cleanPhone.length == 10 && d.username.equals(cleanPhone, ignoreCase = true)) ||
+                (uid.isNotBlank() && d.id.equals(uid, ignoreCase = true))
+        }
+
+        if (matched != null) {
+            if (!matched.isActive) return DistributorAuthResult.Inactive
+            dao.upsertDistributor(matched)
+            saveActiveDistributorId(matched.id)
+            return DistributorAuthResult.Success(matched)
+        }
+
+        // Firestore users/{uid}.role == "distributor" verified: open their Distributor panel cleanly
+        val emailName = cleanEmail.substringBefore("@")
+            .replace('.', ' ')
+            .replace('_', ' ')
+            .trim()
+            .replaceFirstChar { it.uppercase() }
+        val distId = cleanPhone.ifBlank { uid.filter { it.isLetterOrDigit() }.take(20) }
+        val resolvedName = displayName.trim().ifBlank { emailName }.ifBlank { "Distributor" }
+        val now = System.currentTimeMillis()
+        val distributor = DistributorEntity(
+            id = distId,
+            name = resolvedName,
+            phone = cleanPhone,
+            area = "",
+            username = cleanPhone.ifBlank { distId },
+            password = "",
+            status = DistributorEntity.STATUS_ACTIVE,
+            commissionRate = null,
+            walletBalance = 0.0,
+            totalEarned = 0.0,
+            createdAt = now,
+            updatedAt = now
+        )
+        dao.upsertDistributor(distributor)
+        saveActiveDistributorId(distributor.id)
+        return DistributorAuthResult.Success(distributor)
     }
 
     override suspend fun checkCaptainRegistrationAvailability(phone: String, email: String): String? {

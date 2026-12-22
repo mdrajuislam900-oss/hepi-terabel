@@ -409,7 +409,18 @@ private fun HepiTerabelApp(viewModel: HepiTerabelViewModel) {
                     onAdminPasswordChange = viewModel::updateAdminPassword,
                     onAdminSignIn = { viewModel.loginAsAdmin(context) },
                     onDismissAdminModal = viewModel::dismissAdminModal,
-                    onLogoSecretTap = viewModel::openDistributorLogin,
+                    onLogoSecretTap = { viewModel.openStaffAuthModal() },
+                    onOpenForgotPassword = viewModel::openForgotPassword,
+                    onDismissForgotPassword = viewModel::dismissForgotPassword,
+                    onForgotPasswordPhoneChange = viewModel::updateForgotPasswordPhone,
+                    onSubmitForgotPassword = { viewModel.submitForgotPassword(context) },
+                    onSelectStaffAuthTab = viewModel::selectStaffAuthTab,
+                    onStaffEmailChange = viewModel::updateStaffEmail,
+                    onStaffPhoneChange = viewModel::updateStaffPhone,
+                    onStaffPasswordChange = viewModel::updateStaffPassword,
+                    onSubmitStaffAuth = { viewModel.submitStaffAuth(context) },
+                    onDismissStaffAuthModal = viewModel::dismissStaffAuthModal,
+                    onOpenDistributorKycFromStaff = viewModel::openDistributorKycFromStaffModal,
                     modifier = Modifier.padding(innerPadding)
                 )
             }

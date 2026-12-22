@@ -26,6 +26,11 @@ sealed class EmailAuthResult {
     data class Error(val message: String, val code: String = "") : EmailAuthResult()
 }
 
+sealed class PasswordResetResult {
+    data object Success : PasswordResetResult()
+    data class Error(val message: String, val code: String = "") : PasswordResetResult()
+}
+
 /**
  * Handles free-tier Firebase Email/Password Authentication (works on the Spark plan
  * with zero Blaze billing or SMS quota requirements).
@@ -102,12 +107,8 @@ class FirebaseEmailAuthManager {
         val email = rawEmail.trim().lowercase(Locale.US)
         val password = rawPassword.trim()
 
-        if (name.length < 2) {
-            onResult(EmailAuthResult.Error("Please enter your full name."))
-            return
-        }
         if (!Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
-            onResult(EmailAuthResult.Error("Please enter a valid email address."))
+            onResult(EmailAuthResult.Error("Please enter a valid recovery email address."))
             return
         }
         if (password.length < 6) {
@@ -132,26 +133,72 @@ class FirebaseEmailAuthManager {
                 if (task.isSuccessful) {
                     val user = task.result?.user
                     if (user != null) {
-                        val profileUpdate = UserProfileChangeRequest.Builder()
-                            .setDisplayName(name)
-                            .build()
-                        user.updateProfile(profileUpdate)
-                            .addOnCompleteListener {
-                                onResult(
-                                    EmailAuthResult.Success(
-                                        AuthenticatedEmailUser(
-                                            uid = user.uid,
-                                            email = user.email.orEmpty().ifBlank { email },
-                                            displayName = name
+                        if (name.length >= 2) {
+                            val profileUpdate = UserProfileChangeRequest.Builder()
+                                .setDisplayName(name)
+                                .build()
+                            user.updateProfile(profileUpdate)
+                                .addOnCompleteListener {
+                                    onResult(
+                                        EmailAuthResult.Success(
+                                            AuthenticatedEmailUser(
+                                                uid = user.uid,
+                                                email = user.email.orEmpty().ifBlank { email },
+                                                displayName = name
+                                            )
                                         )
                                     )
+                                }
+                        } else {
+                            onResult(
+                                EmailAuthResult.Success(
+                                    AuthenticatedEmailUser(
+                                        uid = user.uid,
+                                        email = user.email.orEmpty().ifBlank { email },
+                                        displayName = user.displayName.orEmpty()
+                                    )
                                 )
-                            }
+                            )
+                        }
                     } else {
                         onResult(EmailAuthResult.Error("Account created, but user details could not be loaded."))
                     }
                 } else {
                     onResult(mapAuthErrorResult(task.exception))
+                }
+            }
+    }
+
+    fun sendPasswordResetEmail(
+        context: Context,
+        rawEmail: String,
+        onResult: (PasswordResetResult) -> Unit
+    ) {
+        val email = rawEmail.trim().lowercase(Locale.US)
+        if (!Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
+            onResult(PasswordResetResult.Error("The recovery email linked to this mobile number is invalid."))
+            return
+        }
+
+        val auth = try {
+            ensureFirebaseAuth(context)
+        } catch (e: Exception) {
+            onResult(
+                PasswordResetResult.Error(
+                    e.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Could not connect to Firebase Authentication. Please check google-services.json."
+                )
+            )
+            return
+        }
+
+        auth.sendPasswordResetEmail(email)
+            .addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    onResult(PasswordResetResult.Success)
+                } else {
+                    val err = mapAuthErrorResult(task.exception)
+                    onResult(PasswordResetResult.Error(message = err.message, code = err.code))
                 }
             }
     }
@@ -272,33 +319,33 @@ class FirebaseEmailAuthManager {
             return "Network error. Please check your internet connection and try again."
         }
         if (exception is FirebaseAuthUserCollisionException) {
-            return "An account with this email already exists. Switch to Login to sign in."
+            return "This recovery email is already registered. Switch to Login to sign in."
         }
         if (exception is FirebaseAuthWeakPasswordException) {
             return "Password is too weak. Please use at least 6 characters."
         }
         if (exception is FirebaseAuthInvalidUserException) {
-            return "No account found for this email. Switch to Create Account to sign up."
+            return "No account found for this mobile number. Switch to Create Account to sign up."
         }
         if (exception is FirebaseAuthInvalidCredentialsException) {
             return when (exception.errorCode) {
-                "ERROR_INVALID_EMAIL" -> "Please enter a valid email address."
+                "ERROR_INVALID_EMAIL" -> "Please enter a valid recovery email address."
                 "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" ->
-                    "Incorrect email or password. Please try again."
-                else -> "Invalid email or password. Please check your details."
+                    "Incorrect password. Please try again or tap \"Forgot Password?\"."
+                else -> "Invalid login details. Please check your mobile number and password."
             }
         }
         if (exception is FirebaseAuthException) {
             return when (exception.errorCode) {
-                "ERROR_INVALID_EMAIL" -> "Please enter a valid email address."
+                "ERROR_INVALID_EMAIL" -> "Please enter a valid recovery email address."
                 "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" ->
-                    "Incorrect email or password. Please try again."
+                    "Incorrect password. Please try again or tap \"Forgot Password?\"."
                 "ERROR_USER_NOT_FOUND" ->
-                    "No account found for this email. Switch to Create Account to sign up."
+                    "No account found for this mobile number. Switch to Create Account to sign up."
                 "ERROR_USER_DISABLED" ->
                     "This account has been disabled. Please contact Hepi Terabel support."
                 "ERROR_EMAIL_ALREADY_IN_USE" ->
-                    "An account with this email already exists. Switch to Login to sign in."
+                    "This recovery email is already registered. Switch to Login to sign in."
                 "ERROR_WEAK_PASSWORD" ->
                     "Password is too weak. Please use at least 6 characters."
                 "ERROR_OPERATION_NOT_ALLOWED" ->

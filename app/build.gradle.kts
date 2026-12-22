@@ -124,8 +124,8 @@ dependencies {
   // implementation(libs.coil.compose)
   implementation(libs.converter.moshi)
   implementation(libs.firebase.ai)
-  // Uncomment to use Firestore:
-  // implementation(libs.firebase.firestore)
+  // Firebase Firestore for free mobile-to-email login lookup & user records
+  implementation(libs.firebase.firestore)
 
   // Firebase Auth for real Phone Number OTP verification
   implementation(libs.firebase.auth)

@@ -113,7 +113,9 @@ fun BrandLogoMark(
     modifier: Modifier = Modifier,
     darkText: Boolean = true,
     compact: Boolean = false,
-    onSecretMultiTap: (() -> Unit)? = null
+    onSecretMultiTap: (() -> Unit)? = null,
+    onSecretTapProgress: ((remainingTaps: Int) -> Unit)? = null,
+    tapWindowMillis: Long = 2_500L
 ) {
     val tapTimestamps = remember { mutableStateListOf<Long>() }
     val secretTapModifier = if (onSecretMultiTap != null) {
@@ -122,11 +124,15 @@ fun BrandLogoMark(
             indication = null
         ) {
             val now = System.currentTimeMillis()
-            tapTimestamps.removeAll { now - it > 3_000L }
+            tapTimestamps.removeAll { now - it > tapWindowMillis }
             tapTimestamps.add(now)
-            if (tapTimestamps.size >= 5) {
+            val count = tapTimestamps.size
+            if (count >= 5) {
                 tapTimestamps.clear()
+                onSecretTapProgress?.invoke(0)
                 onSecretMultiTap()
+            } else {
+                onSecretTapProgress?.invoke(5 - count)
             }
         }
     } else {
