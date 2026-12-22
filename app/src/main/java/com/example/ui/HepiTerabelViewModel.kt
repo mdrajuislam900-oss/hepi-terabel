@@ -1441,6 +1441,13 @@ class HepiTerabelViewModel(
                                     dlPhotoBase64 = dlPhotoBase64,
                                     rcPhotoBase64 = rcPhotoBase64
                                 )
+                                firestoreUsersRepo.saveUserProfile(
+                                    context = context,
+                                    uid = authResult.user.uid,
+                                    rawMobile = cleanPhone,
+                                    rawEmail = authResult.user.email,
+                                    role = UserRole.CAPTAIN
+                                )
                                 emitMessage("Captain '$cleanName' registered (Pending Admin Verification)")
                                 onResult(null)
                             } catch (e: Exception) {
@@ -1792,7 +1799,31 @@ class HepiTerabelViewModel(
 
         _loginDraft.update { it.copy(isStaffAuthLoading = true, staffAuthError = null) }
         viewModelScope.launch {
-            when (val lookup = firestoreUsersRepo.findUserByMobile(context, cleanedMobile)) {
+            // Check RTDB /distributors credentials FIRST so Admin-provisioned Distributor accounts
+            // sign in without firing a failing Firebase signInWithPassword / reCAPTCHA request.
+            when (val rtdbDist = repository.authenticateDistributor(cleanedMobile, cleanPassword)) {
+                is DistributorAuthResult.Success -> {
+                    _activeDistributorId.value = rtdbDist.distributor.id
+                    _distributorTab.value = DistributorTab.ONLINE
+                    _isDistributorLoginOpen.value = false
+                    _isDistributorKycStatusOpen.value = false
+                    _loginDraft.value = LoginDraft()
+                    emitMessage("Welcome, ${rtdbDist.distributor.name}!")
+                    return@launch
+                }
+                DistributorAuthResult.Inactive -> {
+                    _loginDraft.update {
+                        it.copy(
+                            isStaffAuthLoading = false,
+                            staffAuthError = "This Distributor account is deactivated. Contact Admin."
+                        )
+                    }
+                    return@launch
+                }
+                DistributorAuthResult.InvalidCredentials -> Unit
+            }
+
+            when (val lookup = resolveUserByMobileUnified(context, cleanedMobile).first) {
                 is FirestoreLookupResult.NotFound -> {
                     _loginDraft.update {
                         it.copy(
@@ -1917,10 +1948,13 @@ class HepiTerabelViewModel(
                                 }
                             }
                             is EmailAuthResult.Error -> {
-                                val message = if (isCredentialAuthError(result)) {
-                                    "Incorrect password. Please check your password and try again."
-                                } else {
-                                    result.message
+                                val maskedEmail = FirebaseFirestoreUsersRepository.maskEmail(record.email)
+                                val message = when {
+                                    result.code == "ERROR_USER_NOT_FOUND" ->
+                                        "Found your profile ($maskedEmail), but no Firebase Auth account exists yet. Please create/link your account or check Firebase Authentication."
+                                    isCredentialAuthError(result) ->
+                                        "Incorrect password for $maskedEmail, or no Firebase Auth account exists yet. Please check your password or Firebase Authentication."
+                                    else -> result.message
                                 }
                                 _loginDraft.update {
                                     it.copy(
@@ -1970,6 +2004,25 @@ class HepiTerabelViewModel(
         }
     }
 
+    private suspend fun resolveUserByMobileUnified(
+        context: Context,
+        rawMobile: String
+    ): Pair<FirestoreLookupResult, Boolean> {
+        val cleanedMobile = FirebaseFirestoreUsersRepository.cleanMobileNumber(rawMobile)
+        if (cleanedMobile.length != 10) {
+            return FirestoreLookupResult.Error("Please enter a valid 10-digit mobile number.") to false
+        }
+        val fsResult = firestoreUsersRepo.findUserByMobile(context, cleanedMobile)
+        if (fsResult is FirestoreLookupResult.Found) {
+            return fsResult to true
+        }
+        val rtdbMatch = repository.findRtdbUserByMobile(cleanedMobile)
+        if (rtdbMatch != null) {
+            return FirestoreLookupResult.Found(rtdbMatch) to false
+        }
+        return fsResult to false
+    }
+
     fun submitForgotPassword(context: Context) {
         val draft = _loginDraft.value
         if (draft.isForgotPasswordLoading) return
@@ -1991,7 +2044,7 @@ class HepiTerabelViewModel(
         }
 
         viewModelScope.launch {
-            when (val lookup = firestoreUsersRepo.findUserByMobile(context, cleanedMobile)) {
+            when (val lookup = resolveUserByMobileUnified(context, cleanedMobile).first) {
                 is FirestoreLookupResult.NotFound -> {
                     _loginDraft.update {
                         it.copy(
@@ -2027,10 +2080,15 @@ class HepiTerabelViewModel(
                                 }
                             }
                             is PasswordResetResult.Error -> {
+                                val message = if (resetResult.code == "ERROR_USER_NOT_FOUND") {
+                                    "Found your profile ($maskedEmail), but no Firebase Auth login exists for it yet. Please create/link your account or check Firebase Authentication."
+                                } else {
+                                    resetResult.message
+                                }
                                 _loginDraft.update {
                                     it.copy(
                                         isForgotPasswordLoading = false,
-                                        forgotPasswordError = resetResult.message
+                                        forgotPasswordError = message
                                     )
                                 }
                             }
@@ -2345,7 +2403,8 @@ class HepiTerabelViewModel(
 
         _loginDraft.update { it.copy(isLoading = true, errorMessage = null) }
         viewModelScope.launch {
-            when (val lookup = firestoreUsersRepo.findUserByMobile(context, cleanedMobile)) {
+            val (lookup, fromFirestore) = resolveUserByMobileUnified(context, cleanedMobile)
+            when (lookup) {
                 is FirestoreLookupResult.NotFound -> {
                     if (draft.role == UserRole.ADMIN) {
                         val rtdbAdmin = repository.loginAsAdmin(cleanedMobile, cleanPassword)
@@ -2400,6 +2459,17 @@ class HepiTerabelViewModel(
                                         isCreateAccount = false
                                     )
                                     userResult.onSuccess { user ->
+                                        if (!fromFirestore) {
+                                            viewModelScope.launch {
+                                                firestoreUsersRepo.saveUserProfile(
+                                                    context = context,
+                                                    uid = result.user.uid,
+                                                    rawMobile = cleanedMobile,
+                                                    rawEmail = record.email,
+                                                    role = resolvedRole
+                                                )
+                                            }
+                                        }
                                         if (user.userRole() == UserRole.ADMIN) {
                                             completeAdminSignIn(user, "Welcome back, Admin!")
                                         } else {
@@ -2422,10 +2492,13 @@ class HepiTerabelViewModel(
                                 }
                             }
                             is EmailAuthResult.Error -> {
-                                val message = if (isCredentialAuthError(result)) {
-                                    "Incorrect password. Please try again or tap \"Forgot Password?\"."
-                                } else {
-                                    result.message
+                                val maskedEmail = FirebaseFirestoreUsersRepository.maskEmail(record.email)
+                                val message = when {
+                                    result.code == "ERROR_USER_NOT_FOUND" ->
+                                        "Found your profile ($maskedEmail), but no Firebase Auth account exists yet. Switch to Create Account with this email to link your login, or check Firebase Authentication."
+                                    isCredentialAuthError(result) ->
+                                        "Incorrect password for $maskedEmail, or no Firebase Auth account exists yet. Tap \"Forgot Password?\" to reset or check Firebase Authentication."
+                                    else -> result.message
                                 }
                                 _loginDraft.update {
                                     it.copy(

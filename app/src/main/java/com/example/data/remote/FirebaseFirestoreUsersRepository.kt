@@ -58,27 +58,43 @@ class FirebaseFirestoreUsersRepository {
 
         return try {
             val db = ensureFirestore(context)
-            val snapshot = db.collection(USERS_COLLECTION)
-                .whereEqualTo(FIELD_MOBILE, cleanedMobile)
-                .limit(1)
-                .get()
-                .awaitTask()
+            val candidates = mobileCandidates(cleanedMobile)
+            val lookupFields = listOf(FIELD_MOBILE, FIELD_PHONE, FIELD_PHONE_NUMBER)
+            var matchedDoc: com.google.firebase.firestore.DocumentSnapshot? = null
 
-            val doc = snapshot.documents.firstOrNull()
-                ?: return FirestoreLookupResult.NotFound
+            for (field in lookupFields) {
+                val snapshot = db.collection(USERS_COLLECTION)
+                    .whereIn(field, candidates)
+                    .limit(1)
+                    .get()
+                    .awaitTask()
+                if (!snapshot.isEmpty) {
+                    matchedDoc = snapshot.documents.firstOrNull()
+                    break
+                }
+            }
 
-            val email = doc.getString(FIELD_EMAIL)?.trim()?.lowercase(Locale.US).orEmpty()
+            val doc = matchedDoc ?: return FirestoreLookupResult.NotFound
+
+            val email = listOf(FIELD_EMAIL, "recoveryEmail", "userEmail")
+                .firstNotNullOfOrNull { doc.getString(it)?.trim()?.takeIf { s -> s.isNotBlank() } }
+                ?.lowercase(Locale.US)
+                .orEmpty()
             if (email.isBlank()) {
                 return FirestoreLookupResult.Error(
-                    "This mobile number is missing a recovery email. Please contact Hepi Terabel support."
+                    "Found a profile for +91 $cleanedMobile, but it has no email saved. Please update the profile or contact support."
                 )
             }
 
+            val storedMobile = listOf(FIELD_MOBILE, FIELD_PHONE, FIELD_PHONE_NUMBER)
+                .firstNotNullOfOrNull { doc.getString(it)?.trim()?.takeIf { s -> s.isNotBlank() } }
+                ?.let { cleanMobileNumber(it).ifBlank { cleanedMobile } }
+                ?: cleanedMobile
             val role = doc.getString(FIELD_ROLE)?.trim().orEmpty().ifBlank { UserRole.RIDER.name }
             FirestoreLookupResult.Found(
                 FirestoreUserRecord(
                     uid = doc.id,
-                    mobile = doc.getString(FIELD_MOBILE)?.trim().orEmpty().ifBlank { cleanedMobile },
+                    mobile = storedMobile,
                     email = email,
                     role = role
                 )
@@ -127,12 +143,18 @@ class FirebaseFirestoreUsersRepository {
 
         return try {
             val db = ensureFirestore(context)
-            val snapshot = db.collection(USERS_COLLECTION)
-                .whereEqualTo(FIELD_MOBILE, cleanedMobile)
-                .limit(1)
-                .get()
-                .awaitTask()
-            Result.success(!snapshot.isEmpty)
+            val candidates = mobileCandidates(cleanedMobile)
+            for (field in listOf(FIELD_MOBILE, FIELD_PHONE, FIELD_PHONE_NUMBER)) {
+                val snapshot = db.collection(USERS_COLLECTION)
+                    .whereIn(field, candidates)
+                    .limit(1)
+                    .get()
+                    .awaitTask()
+                if (!snapshot.isEmpty) {
+                    return Result.success(true)
+                }
+            }
+            Result.success(false)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -204,12 +226,25 @@ class FirebaseFirestoreUsersRepository {
     companion object {
         const val USERS_COLLECTION = "users"
         const val FIELD_MOBILE = "mobile"
+        const val FIELD_PHONE = "phone"
+        const val FIELD_PHONE_NUMBER = "phoneNumber"
         const val FIELD_EMAIL = "email"
         const val FIELD_ROLE = "role"
         const val FIELD_CREATED_AT = "createdAt"
 
         fun cleanMobileNumber(raw: String): String {
             return raw.filter { it.isDigit() }.takeLast(10)
+        }
+
+        fun mobileCandidates(cleanedMobile: String): List<String> {
+            val digits = cleanMobileNumber(cleanedMobile)
+            if (digits.length != 10) return listOf(cleanedMobile.trim()).filter { it.isNotBlank() }
+            return listOf(
+                digits,
+                "+91$digits",
+                "91$digits",
+                "+91 $digits"
+            ).distinct()
         }
 
         fun maskEmail(rawEmail: String): String {

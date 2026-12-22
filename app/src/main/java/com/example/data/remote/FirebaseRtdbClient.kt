@@ -584,6 +584,75 @@ class FirebaseRtdbClient(
             }
         )
 
+    /**
+     * Searches Firebase Realtime Database user-facing collections (`users`, `riders`, `captains`,
+     * `distributors`, `distributor_status`, `distributor_applications`) for a matching normalized
+     * 10-digit mobile number (handling `+91`, `91`, and node-key IDs) and returns its email/role.
+     */
+    suspend fun findUserRecordByMobile(rawMobile: String): FetchResult<FirestoreUserRecord?> =
+        withContext(Dispatchers.IO) {
+            val cleanedMobile = FirebaseFirestoreUsersRepository.cleanMobileNumber(rawMobile)
+            if (cleanedMobile.length != 10) {
+                return@withContext FetchResult.Success(null)
+            }
+            val candidatePaths = listOf(
+                "users" to "RIDER",
+                "riders" to "RIDER",
+                "captains" to "CAPTAIN",
+                "distributors" to "DISTRIBUTOR",
+                "distributor_status" to "DISTRIBUTOR",
+                "distributor_applications" to "DISTRIBUTOR"
+            )
+            try {
+                for ((path, defaultRole) in candidatePaths) {
+                    val result = getJson(path)
+                    if (result !is FetchResult.Success) continue
+                    val root = result.data ?: continue
+                    val keys = root.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        val entry = root.optJSONObject(key) ?: continue
+
+                        val keyDigits = FirebaseFirestoreUsersRepository.cleanMobileNumber(key)
+                        val fieldMobileDigits = listOf(
+                            optFirstNonBlank(entry, "mobile", "phone", "phoneNumber", "mobileNumber", "contact", "contactNumber", "userId", "id")
+                        ).firstOrNull()?.let { FirebaseFirestoreUsersRepository.cleanMobileNumber(it) }.orEmpty()
+
+                        val entryMatches = (keyDigits.length == 10 && keyDigits == cleanedMobile) ||
+                            (fieldMobileDigits.length == 10 && fieldMobileDigits == cleanedMobile) ||
+                            listOf("mobile", "phone", "phoneNumber", "mobileNumber", "contact", "contactNumber").any { field ->
+                                val raw = entry.optString(field, "").trim()
+                                raw.isNotBlank() &&
+                                    !raw.equals("null", ignoreCase = true) &&
+                                    FirebaseFirestoreUsersRepository.cleanMobileNumber(raw) == cleanedMobile
+                            }
+
+                        if (!entryMatches) continue
+
+                        val email = optFirstNonBlank(entry, "email", "recoveryEmail", "emailId", "mail", "userEmail")
+                            .lowercase(Locale.US)
+                        if (email.isBlank() || !email.contains("@")) continue
+
+                        val uid = optFirstNonBlank(entry, "uid", "userId", "authUid").ifBlank { key }
+                        val rawRole = optFirstNonBlank(entry, "role", "userRole", "accountType").ifBlank { defaultRole }
+                        return@withContext FetchResult.Success(
+                            FirestoreUserRecord(
+                                uid = uid,
+                                mobile = cleanedMobile,
+                                email = email,
+                                role = rawRole
+                            )
+                        )
+                    }
+                }
+                FetchResult.Success(null)
+            } catch (e: IOException) {
+                FetchResult.Failure(e.message ?: "Network error while checking Realtime Database")
+            } catch (e: Exception) {
+                FetchResult.Failure(e.message ?: "Error while checking Realtime Database")
+            }
+        }
+
     suspend fun fetchDistributors(): FetchResult<List<DistributorEntity>> =
         withContext(Dispatchers.IO) {
             try {

@@ -94,6 +94,7 @@ interface RideRepository {
         isCreateAccount: Boolean
     ): Result<UserEntity>
     suspend fun isMobileAvailableForSignup(mobilePhone: String): Boolean
+    suspend fun findRtdbUserByMobile(mobilePhone: String): com.example.data.remote.FirestoreUserRecord?
     suspend fun loginAsAdmin(adminId: String, password: String): UserEntity?
     suspend fun loginAsAdminByEmail(uid: String, email: String): UserEntity?
     suspend fun switchUserRole(phone: String, newRole: UserRole)
@@ -751,6 +752,28 @@ class LocalRoomRideRepository(
         runCatching { syncWithCloud() }
         val existing = dao.getUser(cleanPhone)
         return existing == null || (existing.uid.isBlank() && existing.email.isBlank() && existing.userRole() != UserRole.ADMIN)
+    }
+
+    override suspend fun findRtdbUserByMobile(mobilePhone: String): com.example.data.remote.FirestoreUserRecord? {
+        val cleaned = com.example.data.remote.FirebaseFirestoreUsersRepository.cleanMobileNumber(mobilePhone)
+        if (cleaned.length != 10) return null
+
+        val remote = rtdbClient.findUserRecordByMobile(cleaned)
+        if (remote is FetchResult.Success && remote.data != null) {
+            return remote.data
+        }
+
+        val localMatch = dao.getAllUsersList().firstOrNull { user ->
+            com.example.data.remote.FirebaseFirestoreUsersRepository.cleanMobileNumber(user.phone) == cleaned &&
+                user.email.isNotBlank()
+        } ?: return null
+
+        return com.example.data.remote.FirestoreUserRecord(
+            uid = localMatch.uid.ifBlank { localMatch.phone },
+            mobile = cleaned,
+            email = localMatch.email.trim().lowercase(Locale.US),
+            role = localMatch.role
+        )
     }
 
     override suspend fun loginOrRegisterEmailUser(
@@ -1946,12 +1969,15 @@ class LocalRoomRideRepository(
             dao.getAllDistributorsList()
         }
 
+        val queryDigits = query.filter { it.isDigit() }.takeLast(10)
         val matched = candidates.firstOrNull {
             it.id.equals(query, ignoreCase = true) ||
-                it.username.equals(query, ignoreCase = true)
+                it.username.equals(query, ignoreCase = true) ||
+                (queryDigits.length == 10 &&
+                    it.phone.filter { c -> c.isDigit() }.takeLast(10) == queryDigits)
         } ?: return DistributorAuthResult.InvalidCredentials
 
-        if (matched.password != password) return DistributorAuthResult.InvalidCredentials
+        if (matched.password.trim() != password.trim()) return DistributorAuthResult.InvalidCredentials
         if (!matched.isActive) return DistributorAuthResult.Inactive
 
         saveActiveDistributorId(matched.id)
