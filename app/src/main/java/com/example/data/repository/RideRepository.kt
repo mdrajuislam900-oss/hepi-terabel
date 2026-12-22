@@ -94,7 +94,10 @@ interface RideRepository {
         isCreateAccount: Boolean
     ): Result<UserEntity>
     suspend fun isMobileAvailableForSignup(mobilePhone: String): Boolean
-    suspend fun findRtdbUserByMobile(mobilePhone: String): com.example.data.remote.FirestoreUserRecord?
+    suspend fun findRtdbUserByMobile(
+        mobilePhone: String,
+        preferredRole: UserRole? = null
+    ): com.example.data.remote.FirestoreUserRecord?
     suspend fun loginAsAdmin(adminId: String, password: String): UserEntity?
     suspend fun loginAsAdminByEmail(uid: String, email: String): UserEntity?
     suspend fun switchUserRole(phone: String, newRole: UserRole)
@@ -754,25 +757,63 @@ class LocalRoomRideRepository(
         return existing == null || (existing.uid.isBlank() && existing.email.isBlank() && existing.userRole() != UserRole.ADMIN)
     }
 
-    override suspend fun findRtdbUserByMobile(mobilePhone: String): com.example.data.remote.FirestoreUserRecord? {
+    override suspend fun findRtdbUserByMobile(
+        mobilePhone: String,
+        preferredRole: UserRole?
+    ): com.example.data.remote.FirestoreUserRecord? {
         val cleaned = com.example.data.remote.FirebaseFirestoreUsersRepository.cleanMobileNumber(mobilePhone)
         if (cleaned.length != 10) return null
 
-        val remote = rtdbClient.findUserRecordByMobile(cleaned)
-        if (remote is FetchResult.Success && remote.data != null) {
-            return remote.data
+        val remote = rtdbClient.findUserRecordByMobile(cleaned, preferredRole)
+        val remoteRecord = (remote as? FetchResult.Success)?.data
+        if (remoteRecord != null && remoteRecord.email.isNotBlank()) {
+            return remoteRecord
         }
 
-        val localMatch = dao.getAllUsersList().firstOrNull { user ->
-            com.example.data.remote.FirebaseFirestoreUsersRepository.cleanMobileNumber(user.phone) == cleaned &&
-                user.email.isNotBlank()
-        } ?: return null
+        val localUsers = dao.getAllUsersList().filter { user ->
+            com.example.data.remote.FirebaseFirestoreUsersRepository.cleanMobileNumber(user.phone) == cleaned
+        }
+        val localWithEmail = localUsers.firstOrNull { user ->
+            user.email.isNotBlank() && user.email.contains("@") &&
+                (preferredRole == null || user.userRole() == preferredRole)
+        } ?: localUsers.firstOrNull { it.email.isNotBlank() && it.email.contains("@") }
+        if (localWithEmail != null) {
+            return com.example.data.remote.FirestoreUserRecord(
+                uid = localWithEmail.uid.ifBlank { localWithEmail.phone },
+                mobile = cleaned,
+                email = localWithEmail.email.trim().lowercase(Locale.US),
+                role = localWithEmail.role,
+                name = localWithEmail.name,
+                source = "local_users"
+            )
+        }
 
+        if (remoteRecord != null) {
+            return remoteRecord
+        }
+
+        val localKyc = dao.getAllKycsList().firstOrNull { kyc ->
+            com.example.data.remote.FirebaseFirestoreUsersRepository.cleanMobileNumber(kyc.phone) == cleaned
+        }
+        if (localKyc != null) {
+            return com.example.data.remote.FirestoreUserRecord(
+                uid = localKyc.phone,
+                mobile = cleaned,
+                email = "",
+                role = UserRole.CAPTAIN.name,
+                name = localKyc.fullName,
+                source = "captain_kyc"
+            )
+        }
+
+        val localAny = localUsers.firstOrNull() ?: return null
         return com.example.data.remote.FirestoreUserRecord(
-            uid = localMatch.uid.ifBlank { localMatch.phone },
+            uid = localAny.uid.ifBlank { localAny.phone },
             mobile = cleaned,
-            email = localMatch.email.trim().lowercase(Locale.US),
-            role = localMatch.role
+            email = "",
+            role = localAny.role,
+            name = localAny.name,
+            source = "local_users"
         )
     }
 

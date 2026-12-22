@@ -641,15 +641,95 @@ private fun DistributorApplicationCard(
                 )
             }
 
-            // KYC Documents section with per-document View & Reject Doc
+            // KYC Documents section: shown when pending/not approved, or approved while ID or Password is missing.
+            // Collapsed into a compact status pill (with optional "View Docs" toggle) once approved with BOTH ID & Password set.
             if (application.documents.hasAnyDocument()) {
                 val docKeys = application.documents.uploadedKeys()
+                val shouldHideDocs = application.shouldHideKycDocuments()
+                var docsExpanded by remember(
+                    application.id,
+                    shouldHideDocs,
+                    application.status,
+                    application.kycStatus,
+                    application.distributorId,
+                    application.distributorPassword
+                ) { mutableStateOf(!shouldHideDocs) }
+
+                if (shouldHideDocs) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = StatusGreenSoft,
+                        border = BorderStroke(1.dp, StatusGreen.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dist_app_docs_hidden_pill_${application.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VerifiedUser,
+                                contentDescription = "Credentials Ready",
+                                tint = StatusGreen,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (docsExpanded) {
+                                    "Credentials Ready — Docs Shown"
+                                } else {
+                                    "Credentials Ready — Docs Hidden"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = StatusGreen,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = { docsExpanded = !docsExpanded },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, StatusGreen),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("dist_app_toggle_docs_${application.id}")
+                            ) {
+                                Icon(
+                                    imageVector = if (docsExpanded) {
+                                        Icons.Rounded.VisibilityOff
+                                    } else {
+                                        Icons.Rounded.Visibility
+                                    },
+                                    contentDescription = if (docsExpanded) "Hide KYC Documents" else "View KYC Documents",
+                                    tint = StatusGreen,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (docsExpanded) "Hide Docs" else "View Docs",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = StatusGreen,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (!shouldHideDocs || docsExpanded) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = BrandYellowSoft.copy(alpha = 0.65f),
                     modifier = Modifier
                         .fillMaxWidth()
                         .border(1.dp, BrandYellow, RoundedCornerShape(14.dp))
+                        .testTag("dist_app_kyc_docs_section_${application.id}")
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
@@ -856,6 +936,7 @@ private fun DistributorApplicationCard(
                             }
                         }
                     }
+                }
                 }
             }
 

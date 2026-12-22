@@ -19,7 +19,9 @@ data class FirestoreUserRecord(
     val uid: String,
     val mobile: String,
     val email: String,
-    val role: String
+    val role: String,
+    val name: String = "",
+    val source: String = ""
 ) {
     fun userRole(): UserRole = when (role.trim().uppercase(Locale.US)) {
         "ADMIN" -> UserRole.ADMIN
@@ -30,6 +32,7 @@ data class FirestoreUserRecord(
 
 sealed class FirestoreLookupResult {
     data class Found(val record: FirestoreUserRecord) : FirestoreLookupResult()
+    data class MissingEmail(val record: FirestoreUserRecord) : FirestoreLookupResult()
     data object NotFound : FirestoreLookupResult()
     data class Error(val message: String) : FirestoreLookupResult()
 }
@@ -49,56 +52,128 @@ class FirebaseFirestoreUsersRepository {
 
     suspend fun findUserByMobile(
         context: Context,
-        rawMobile: String
+        rawMobile: String,
+        preferredRole: UserRole? = null
     ): FirestoreLookupResult {
         val cleanedMobile = cleanMobileNumber(rawMobile)
         if (cleanedMobile.length != 10) {
             return FirestoreLookupResult.Error("Please enter a valid 10-digit mobile number.")
         }
 
+        val collections = if (preferredRole == UserRole.CAPTAIN) {
+            listOf(
+                "captains" to "CAPTAIN",
+                "captain_applications" to "CAPTAIN",
+                "captain_kyc" to "CAPTAIN",
+                "drivers" to "CAPTAIN",
+                USERS_COLLECTION to UserRole.RIDER.name,
+                "riders" to UserRole.RIDER.name,
+                "distributors" to "DISTRIBUTOR"
+            )
+        } else {
+            listOf(
+                USERS_COLLECTION to UserRole.RIDER.name,
+                "captains" to "CAPTAIN",
+                "captain_applications" to "CAPTAIN",
+                "captain_kyc" to "CAPTAIN",
+                "drivers" to "CAPTAIN",
+                "riders" to UserRole.RIDER.name,
+                "distributors" to "DISTRIBUTOR"
+            )
+        }
+
+        val candidates = mobileCandidates(cleanedMobile)
+        val lookupFields = listOf(
+            FIELD_MOBILE,
+            FIELD_PHONE,
+            FIELD_PHONE_NUMBER,
+            "mobileNumber",
+            "contact",
+            "contactNumber",
+            "id"
+        )
+        val emailFields = listOf(FIELD_EMAIL, "recoveryEmail", "userEmail", "emailId", "mail", "gmail")
+        val nameFields = listOf("name", "fullName", "displayName", "captainName", "driverName")
+
         return try {
             val db = ensureFirestore(context)
-            val candidates = mobileCandidates(cleanedMobile)
-            val lookupFields = listOf(FIELD_MOBILE, FIELD_PHONE, FIELD_PHONE_NUMBER)
-            var matchedDoc: com.google.firebase.firestore.DocumentSnapshot? = null
+            var fallbackMissingEmail: FirestoreUserRecord? = null
+            var firstError: Exception? = null
 
-            for (field in lookupFields) {
-                val snapshot = db.collection(USERS_COLLECTION)
-                    .whereIn(field, candidates)
-                    .limit(1)
-                    .get()
-                    .awaitTask()
-                if (!snapshot.isEmpty) {
-                    matchedDoc = snapshot.documents.firstOrNull()
-                    break
+            for ((collectionName, defaultRole) in collections) {
+                var matchedDoc: com.google.firebase.firestore.DocumentSnapshot? = null
+                try {
+                    for (field in lookupFields) {
+                        val snapshot = db.collection(collectionName)
+                            .whereIn(field, candidates)
+                            .limit(1)
+                            .get()
+                            .awaitTask()
+                        if (!snapshot.isEmpty) {
+                            matchedDoc = snapshot.documents.firstOrNull()
+                            break
+                        }
+                    }
+                    if (matchedDoc == null) {
+                        for (candidate in candidates) {
+                            val doc = db.collection(collectionName)
+                                .document(candidate)
+                                .get()
+                                .awaitTask()
+                            if (doc.exists()) {
+                                matchedDoc = doc
+                                break
+                            }
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    if (firstError == null) firstError = e
+                    continue
                 }
-            }
 
-            val doc = matchedDoc ?: return FirestoreLookupResult.NotFound
+                val doc = matchedDoc ?: continue
+                val email = emailFields
+                    .firstNotNullOfOrNull { doc.getString(it)?.trim()?.takeIf { s -> s.isNotBlank() && s.contains("@") } }
+                    ?.lowercase(Locale.US)
+                    .orEmpty()
+                val storedMobile = listOf(FIELD_MOBILE, FIELD_PHONE, FIELD_PHONE_NUMBER, "mobileNumber", "contact", "contactNumber")
+                    .firstNotNullOfOrNull { doc.getString(it)?.trim()?.takeIf { s -> s.isNotBlank() } }
+                    ?.let { cleanMobileNumber(it).takeIf { d -> d.length == 10 } }
+                    ?: cleanedMobile
+                val role = doc.getString(FIELD_ROLE)?.trim().orEmpty().ifBlank { defaultRole }
+                val name = nameFields
+                    .firstNotNullOfOrNull { doc.getString(it)?.trim()?.takeIf { s -> s.isNotBlank() } }
+                    .orEmpty()
 
-            val email = listOf(FIELD_EMAIL, "recoveryEmail", "userEmail")
-                .firstNotNullOfOrNull { doc.getString(it)?.trim()?.takeIf { s -> s.isNotBlank() } }
-                ?.lowercase(Locale.US)
-                .orEmpty()
-            if (email.isBlank()) {
-                return FirestoreLookupResult.Error(
-                    "Found a profile for +91 $cleanedMobile, but it has no email saved. Please update the profile or contact support."
-                )
-            }
-
-            val storedMobile = listOf(FIELD_MOBILE, FIELD_PHONE, FIELD_PHONE_NUMBER)
-                .firstNotNullOfOrNull { doc.getString(it)?.trim()?.takeIf { s -> s.isNotBlank() } }
-                ?.let { cleanMobileNumber(it).ifBlank { cleanedMobile } }
-                ?: cleanedMobile
-            val role = doc.getString(FIELD_ROLE)?.trim().orEmpty().ifBlank { UserRole.RIDER.name }
-            FirestoreLookupResult.Found(
-                FirestoreUserRecord(
+                val record = FirestoreUserRecord(
                     uid = doc.id,
                     mobile = storedMobile,
                     email = email,
-                    role = role
+                    role = role,
+                    name = name,
+                    source = collectionName
                 )
-            )
+
+                if (email.isNotBlank()) {
+                    return FirestoreLookupResult.Found(record)
+                }
+                if (fallbackMissingEmail == null ||
+                    (fallbackMissingEmail.name.isBlank() && name.isNotBlank())
+                ) {
+                    fallbackMissingEmail = record
+                }
+            }
+
+            if (fallbackMissingEmail != null) {
+                FirestoreLookupResult.MissingEmail(fallbackMissingEmail)
+            } else if (firstError != null && collections.isNotEmpty()) {
+                // Only report Firestore error if nothing matched anywhere in Firestore
+                FirestoreLookupResult.Error(mapFirestoreError(firstError, "look up your mobile number"))
+            } else {
+                FirestoreLookupResult.NotFound
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {

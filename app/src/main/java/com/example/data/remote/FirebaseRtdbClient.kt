@@ -585,25 +585,61 @@ class FirebaseRtdbClient(
         )
 
     /**
-     * Searches Firebase Realtime Database user-facing collections (`users`, `riders`, `captains`,
-     * `distributors`, `distributor_status`, `distributor_applications`) for a matching normalized
-     * 10-digit mobile number (handling `+91`, `91`, and node-key IDs) and returns its email/role.
+     * Searches Firebase Realtime Database user, captain, KYC, driver, rider, and distributor nodes
+     * for a matching normalized 10-digit mobile number (handling `+91`, `91`, and node-key IDs).
+     * When [preferredRole] is [UserRole.CAPTAIN], Captain/KYC nodes are checked first.
+     * If a matching profile exists without an email yet, returns it with a blank email so the UI
+     * can tell the user to link an email/password instead of falsely reporting "not found".
      */
-    suspend fun findUserRecordByMobile(rawMobile: String): FetchResult<FirestoreUserRecord?> =
+    suspend fun findUserRecordByMobile(
+        rawMobile: String,
+        preferredRole: UserRole? = null
+    ): FetchResult<FirestoreUserRecord?> =
         withContext(Dispatchers.IO) {
             val cleanedMobile = FirebaseFirestoreUsersRepository.cleanMobileNumber(rawMobile)
             if (cleanedMobile.length != 10) {
                 return@withContext FetchResult.Success(null)
             }
-            val candidatePaths = listOf(
-                "users" to "RIDER",
-                "riders" to "RIDER",
-                "captains" to "CAPTAIN",
-                "distributors" to "DISTRIBUTOR",
-                "distributor_status" to "DISTRIBUTOR",
-                "distributor_applications" to "DISTRIBUTOR"
+            val candidatePaths = if (preferredRole == UserRole.CAPTAIN) {
+                listOf(
+                    "captains" to "CAPTAIN",
+                    "captain_applications" to "CAPTAIN",
+                    "captain_kyc" to "CAPTAIN",
+                    "drivers" to "CAPTAIN",
+                    "kyc" to "CAPTAIN",
+                    "kycs" to "CAPTAIN",
+                    "users" to "RIDER",
+                    "riders" to "RIDER",
+                    "distributors" to "DISTRIBUTOR",
+                    "distributor_status" to "DISTRIBUTOR",
+                    "distributor_applications" to "DISTRIBUTOR"
+                )
+            } else {
+                listOf(
+                    "users" to "RIDER",
+                    "captains" to "CAPTAIN",
+                    "captain_applications" to "CAPTAIN",
+                    "captain_kyc" to "CAPTAIN",
+                    "drivers" to "CAPTAIN",
+                    "riders" to "RIDER",
+                    "kyc" to "CAPTAIN",
+                    "kycs" to "CAPTAIN",
+                    "distributors" to "DISTRIBUTOR",
+                    "distributor_status" to "DISTRIBUTOR",
+                    "distributor_applications" to "DISTRIBUTOR"
+                )
+            }
+            val mobileFields = arrayOf(
+                "mobile", "phone", "phoneNumber", "mobileNumber",
+                "contact", "contactNumber", "userId", "id",
+                "driverPhone", "captainPhone"
             )
+            val emailFields = arrayOf("email", "recoveryEmail", "emailId", "mail", "userEmail", "gmail")
+            val nameFields = arrayOf("name", "fullName", "displayName", "captainName", "driverName")
+
             try {
+                var fallbackWithoutEmail: FirestoreUserRecord? = null
+
                 for ((path, defaultRole) in candidatePaths) {
                     val result = getJson(path)
                     if (result !is FetchResult.Success) continue
@@ -612,40 +648,70 @@ class FirebaseRtdbClient(
                     while (keys.hasNext()) {
                         val key = keys.next()
                         val entry = root.optJSONObject(key) ?: continue
+                        val nestedKyc = entry.optJSONObject("kyc")
+                        val nestedProfile = entry.optJSONObject("profile")
 
                         val keyDigits = FirebaseFirestoreUsersRepository.cleanMobileNumber(key)
-                        val fieldMobileDigits = listOf(
-                            optFirstNonBlank(entry, "mobile", "phone", "phoneNumber", "mobileNumber", "contact", "contactNumber", "userId", "id")
-                        ).firstOrNull()?.let { FirebaseFirestoreUsersRepository.cleanMobileNumber(it) }.orEmpty()
-
                         val entryMatches = (keyDigits.length == 10 && keyDigits == cleanedMobile) ||
-                            (fieldMobileDigits.length == 10 && fieldMobileDigits == cleanedMobile) ||
-                            listOf("mobile", "phone", "phoneNumber", "mobileNumber", "contact", "contactNumber").any { field ->
+                            mobileFields.any { field ->
                                 val raw = entry.optString(field, "").trim()
                                 raw.isNotBlank() &&
                                     !raw.equals("null", ignoreCase = true) &&
                                     FirebaseFirestoreUsersRepository.cleanMobileNumber(raw) == cleanedMobile
-                            }
+                            } ||
+                            (nestedKyc != null && mobileFields.any { field ->
+                                val raw = nestedKyc.optString(field, "").trim()
+                                raw.isNotBlank() &&
+                                    !raw.equals("null", ignoreCase = true) &&
+                                    FirebaseFirestoreUsersRepository.cleanMobileNumber(raw) == cleanedMobile
+                            }) ||
+                            (nestedProfile != null && mobileFields.any { field ->
+                                val raw = nestedProfile.optString(field, "").trim()
+                                raw.isNotBlank() &&
+                                    !raw.equals("null", ignoreCase = true) &&
+                                    FirebaseFirestoreUsersRepository.cleanMobileNumber(raw) == cleanedMobile
+                            })
 
                         if (!entryMatches) continue
 
-                        val email = optFirstNonBlank(entry, "email", "recoveryEmail", "emailId", "mail", "userEmail")
-                            .lowercase(Locale.US)
-                        if (email.isBlank() || !email.contains("@")) continue
+                        val email = listOfNotNull(
+                            optFirstNonBlank(entry, *emailFields).takeIf { it.contains("@") },
+                            nestedKyc?.let { optFirstNonBlank(it, *emailFields) }?.takeIf { it.contains("@") },
+                            nestedProfile?.let { optFirstNonBlank(it, *emailFields) }?.takeIf { it.contains("@") }
+                        ).firstOrNull()?.lowercase(Locale.US).orEmpty()
 
                         val uid = optFirstNonBlank(entry, "uid", "userId", "authUid").ifBlank { key }
-                        val rawRole = optFirstNonBlank(entry, "role", "userRole", "accountType").ifBlank { defaultRole }
-                        return@withContext FetchResult.Success(
-                            FirestoreUserRecord(
-                                uid = uid,
-                                mobile = cleanedMobile,
-                                email = email,
-                                role = rawRole
-                            )
+                        val rawRole = optFirstNonBlank(entry, "role", "userRole", "accountType")
+                            .ifBlank {
+                                if (preferredRole == UserRole.CAPTAIN && nestedKyc != null) "CAPTAIN"
+                                else defaultRole
+                            }
+                        val name = listOfNotNull(
+                            optFirstNonBlank(entry, *nameFields).takeIf { it.isNotBlank() },
+                            nestedKyc?.let { optFirstNonBlank(it, *nameFields) }?.takeIf { it.isNotBlank() },
+                            nestedProfile?.let { optFirstNonBlank(it, *nameFields) }?.takeIf { it.isNotBlank() }
+                        ).firstOrNull().orEmpty()
+
+                        val record = FirestoreUserRecord(
+                            uid = uid,
+                            mobile = cleanedMobile,
+                            email = email,
+                            role = rawRole,
+                            name = name,
+                            source = path
                         )
+
+                        if (email.isNotBlank()) {
+                            return@withContext FetchResult.Success(record)
+                        }
+                        if (fallbackWithoutEmail == null ||
+                            (fallbackWithoutEmail.name.isBlank() && name.isNotBlank())
+                        ) {
+                            fallbackWithoutEmail = record
+                        }
                     }
                 }
-                FetchResult.Success(null)
+                FetchResult.Success(fallbackWithoutEmail)
             } catch (e: IOException) {
                 FetchResult.Failure(e.message ?: "Network error while checking Realtime Database")
             } catch (e: Exception) {
@@ -2496,7 +2562,7 @@ class FirebaseRtdbClient(
         val rawStatus = optFirstNonBlank(obj, "status")
         val kycStatus = optFirstNonBlank(obj, "kycStatus", "kyc_status")
         val distributorId = optFirstNonBlank(obj, "distributorId", "distributor_id")
-        val distributorPassword = optFirstNonBlank(obj, "distributorPassword", "distributor_password")
+        val distributorPassword = optFirstNonBlank(obj, "distributorPassword", "distributor_password", "password")
         val docsObj = obj.optJSONObject("documents") ?: obj.optJSONObject("kycDocuments")
         val documents = DistributorApplicationDocuments(
             aadhaarUrl = optDocUrl(docsObj, obj, "aadhaarUrl", "aadhaar_url", "aadhaar", "aadhaarPhoto", "aadhaarBase64"),

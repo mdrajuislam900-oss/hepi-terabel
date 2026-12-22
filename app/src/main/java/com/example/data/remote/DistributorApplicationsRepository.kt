@@ -143,6 +143,26 @@ data class DistributorApplication(
 
     fun hasRejectedDocuments(): Boolean = docStatuses.values.any { it.isRejected }
 
+    fun hasProvisionedCredentials(): Boolean =
+        distributorId.isNotBlank() && distributorPassword.isNotBlank()
+
+    fun isApprovedForDocsCollapse(): Boolean {
+        if (status.equals(STATUS_REJECTED, ignoreCase = true)) return false
+        if (hasRejectedDocuments()) return false
+        val appApproved = status.equals(STATUS_APPROVED, ignoreCase = true)
+        val kycApproved = kycStatus.equals(KYC_VERIFIED, ignoreCase = true) ||
+            kycStatus.equals(STATUS_APPROVED, ignoreCase = true)
+        return appApproved || kycApproved
+    }
+
+    /**
+     * Hide/collapse KYC Documents only once BOTH:
+     * - the application or KYC is approved (and not rejected), AND
+     * - both Distributor ID and Password are present and non-empty.
+     */
+    fun shouldHideKycDocuments(): Boolean =
+        isApprovedForDocsCollapse() && hasProvisionedCredentials()
+
     /**
      * Credentials issued badge MUST only be displayed when the application is actually Approved,
      * KYC is Verified, and there are no rejected documents.

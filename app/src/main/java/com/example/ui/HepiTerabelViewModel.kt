@@ -940,8 +940,25 @@ class HepiTerabelViewModel(
             _updatingApplicationIds.value = _updatingApplicationIds.value - applicationId
             result
                 .onSuccess {
+                    val isRejected = normalized.equals(DistributorApplication.STATUS_REJECTED, ignoreCase = true)
+                    val currentState = _distributorApplicationsState.value
+                    if (currentState is DistributorApplicationsState.Success) {
+                        val now = System.currentTimeMillis()
+                        _distributorApplicationsState.value = currentState.copy(
+                            applications = currentState.applications.map { app ->
+                                if (app.id == applicationId) {
+                                    app.copy(
+                                        status = normalized,
+                                        distributorId = if (isRejected) "" else app.distributorId,
+                                        distributorPassword = if (isRejected) "" else app.distributorPassword,
+                                        updatedAtMillis = now
+                                    )
+                                } else app
+                            }
+                        )
+                    }
                     startObservingDistributorApplications(forceRestart = true)
-                    if (normalized.equals(DistributorApplication.STATUS_REJECTED, ignoreCase = true) ||
+                    if (isRejected ||
                         normalized.equals(DistributorApplication.STATUS_APPROVED, ignoreCase = true)
                     ) {
                         viewModelScope.launch { repository.syncWithCloud() }
@@ -982,6 +999,23 @@ class HepiTerabelViewModel(
             result
                 .onSuccess {
                     onError(null)
+                    val currentState = _distributorApplicationsState.value
+                    if (currentState is DistributorApplicationsState.Success) {
+                        val now = System.currentTimeMillis()
+                        _distributorApplicationsState.value = currentState.copy(
+                            applications = currentState.applications.map { app ->
+                                if (app.id == applicationId) {
+                                    app.copy(
+                                        status = DistributorApplication.STATUS_APPROVED,
+                                        kycStatus = DistributorApplication.KYC_VERIFIED,
+                                        distributorId = cleanDistId,
+                                        distributorPassword = cleanPassword,
+                                        updatedAtMillis = now
+                                    )
+                                } else app
+                            }
+                        )
+                    }
                     startObservingDistributorApplications(forceRestart = true)
                     viewModelScope.launch { repository.syncWithCloud() }
                     emitMessage("Account verified & activated ($cleanDistId)")
@@ -1832,6 +1866,14 @@ class HepiTerabelViewModel(
                         )
                     }
                 }
+                is FirestoreLookupResult.MissingEmail -> {
+                    _loginDraft.update {
+                        it.copy(
+                            isStaffAuthLoading = false,
+                            staffAuthError = missingEmailMessage(lookup, isForgotPassword = false)
+                        )
+                    }
+                }
                 is FirestoreLookupResult.Error -> {
                     _loginDraft.update {
                         it.copy(
@@ -2006,21 +2048,57 @@ class HepiTerabelViewModel(
 
     private suspend fun resolveUserByMobileUnified(
         context: Context,
-        rawMobile: String
+        rawMobile: String,
+        preferredRole: UserRole? = null
     ): Pair<FirestoreLookupResult, Boolean> {
         val cleanedMobile = FirebaseFirestoreUsersRepository.cleanMobileNumber(rawMobile)
         if (cleanedMobile.length != 10) {
             return FirestoreLookupResult.Error("Please enter a valid 10-digit mobile number.") to false
         }
-        val fsResult = firestoreUsersRepo.findUserByMobile(context, cleanedMobile)
+        val fsResult = firestoreUsersRepo.findUserByMobile(context, cleanedMobile, preferredRole)
         if (fsResult is FirestoreLookupResult.Found) {
             return fsResult to true
         }
-        val rtdbMatch = repository.findRtdbUserByMobile(cleanedMobile)
+        val fsMissing = fsResult as? FirestoreLookupResult.MissingEmail
+        val rtdbMatch = repository.findRtdbUserByMobile(cleanedMobile, preferredRole)
         if (rtdbMatch != null) {
-            return FirestoreLookupResult.Found(rtdbMatch) to false
+            if (rtdbMatch.email.isNotBlank()) {
+                return FirestoreLookupResult.Found(rtdbMatch) to false
+            }
+            val bestMissing = if (fsMissing != null && fsMissing.record.name.isNotBlank() && rtdbMatch.name.isBlank()) {
+                fsMissing
+            } else {
+                FirestoreLookupResult.MissingEmail(rtdbMatch)
+            }
+            return bestMissing to (bestMissing === fsMissing)
+        }
+        if (fsMissing != null) {
+            return fsMissing to true
         }
         return fsResult to false
+    }
+
+    private fun missingEmailMessage(
+        lookup: FirestoreLookupResult.MissingEmail,
+        isForgotPassword: Boolean
+    ): String {
+        val record = lookup.record
+        val roleLabel = when {
+            record.source in setOf("captains", "captain_applications", "captain_kyc", "drivers", "kyc", "kycs") -> "Captain"
+            record.role.equals("DISTRIBUTOR", ignoreCase = true) || record.source.startsWith("distributor") -> "Distributor"
+            record.role.equals("CAPTAIN", ignoreCase = true) || record.role.equals("DRIVER", ignoreCase = true) -> "Captain"
+            record.role.equals("ADMIN", ignoreCase = true) -> "Admin"
+            else -> "account"
+        }
+        val label = buildString {
+            if (record.name.isNotBlank()) append(record.name).append(", ")
+            append("+91 ").append(record.mobile)
+        }
+        return if (isForgotPassword) {
+            "Found your $roleLabel profile ($label), but no email is linked yet so a reset link cannot be sent. Switch to Create Account with this mobile number and an email to link your login."
+        } else {
+            "Found your $roleLabel profile ($label), but no email/password login is linked yet. Switch to Create Account with this mobile number and an email to link your login."
+        }
     }
 
     fun submitForgotPassword(context: Context) {
@@ -2044,12 +2122,20 @@ class HepiTerabelViewModel(
         }
 
         viewModelScope.launch {
-            when (val lookup = resolveUserByMobileUnified(context, cleanedMobile).first) {
+            when (val lookup = resolveUserByMobileUnified(context, cleanedMobile, draft.role).first) {
                 is FirestoreLookupResult.NotFound -> {
                     _loginDraft.update {
                         it.copy(
                             isForgotPasswordLoading = false,
                             forgotPasswordError = "No account found for +91 $cleanedMobile. Please check the number or create an account."
+                        )
+                    }
+                }
+                is FirestoreLookupResult.MissingEmail -> {
+                    _loginDraft.update {
+                        it.copy(
+                            isForgotPasswordLoading = false,
+                            forgotPasswordError = missingEmailMessage(lookup, isForgotPassword = true)
                         )
                     }
                 }
@@ -2403,7 +2489,7 @@ class HepiTerabelViewModel(
 
         _loginDraft.update { it.copy(isLoading = true, errorMessage = null) }
         viewModelScope.launch {
-            val (lookup, fromFirestore) = resolveUserByMobileUnified(context, cleanedMobile)
+            val (lookup, fromFirestore) = resolveUserByMobileUnified(context, cleanedMobile, draft.role)
             when (lookup) {
                 is FirestoreLookupResult.NotFound -> {
                     if (draft.role == UserRole.ADMIN) {
@@ -2417,6 +2503,14 @@ class HepiTerabelViewModel(
                         it.copy(
                             isLoading = false,
                             errorMessage = "Mobile number not found. Switch to Create Account to sign up."
+                        )
+                    }
+                }
+                is FirestoreLookupResult.MissingEmail -> {
+                    _loginDraft.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = missingEmailMessage(lookup, isForgotPassword = false)
                         )
                     }
                 }
